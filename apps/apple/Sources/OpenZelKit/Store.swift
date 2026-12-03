@@ -41,6 +41,11 @@ public struct Chat: Codable, Identifiable, Hashable {
     var sentReadSeq: Int?
     /// Có nghĩa đây là nhóm; khi đó `peer` mang id và tên nhóm.
     public var members: [GroupMember]?
+    /// Id các tin được ghim chung, cũ trước.
+    public var pins: [String]?
+    public var pinnedLines: [ChatLine] {
+        (pins ?? []).compactMap { id in lines.first { $0.id == id && $0.kind != .notice && $0.recalled != true } }
+    }
     /// Mình không còn trong nhóm.
     public var left: Bool?
     public var isGroup: Bool { members != nil }

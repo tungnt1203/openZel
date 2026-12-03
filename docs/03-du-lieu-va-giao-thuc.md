@@ -122,8 +122,11 @@ Bản rõ của tin `application`, nằm trong phần mã hoá, là JSON:
 {"v":1,"type":"text","text":"...","reply":{"id":"<id>","from":"<user_id>","text":"<tối đa 100 ký tự>"}}
 {"v":1,"type":"react","target":"<id>","emoji":"❤️"}
 {"v":1,"type":"recall","target":"<id>"}
+{"v":1,"type":"pin","target":"<id>","on":true}
 ```
 
+- Ghim chung cho cả hội thoại, ai cũng ghim và bỏ ghim được, giữ 3 tin mới nhất. Thiết bị đăng nhập sau không thấy tin ghim trước đó
+- Nhắc tên là chữ `@Tên` hoặc `@Tất cả` trong tin, app tự nhận ra. Hai người trùng tên thì cả hai được báo
 - Mỗi người một cảm xúc trên một tin; `emoji` rỗng là bỏ
 - Chỉ người gửi tin gốc thu hồi được, app nhận phải kiểm tra. Không giới hạn thời gian
 - Thu hồi là nhờ app bên kia ẩn đi, không bảo đảm đã xoá. File đã tải lên vẫn còn trên server
