@@ -33,6 +33,8 @@ public struct Chat: Codable, Identifiable, Hashable {
     public var peerReadSeq: Int?
     /// "Đã xem" cuối cùng mình đã gửi.
     var sentReadSeq: Int?
+    /// Tin thật gần nhất, bỏ qua thông báo hệ thống.
+    public var lastMessage: ChatLine? { lines.last { $0.kind != .notice } }
     public var lastActivity: Date { lines.last { $0.date != nil }?.date ?? .distantPast }
     public var id: String { peer.id }
 

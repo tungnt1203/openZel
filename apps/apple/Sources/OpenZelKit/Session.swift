@@ -429,6 +429,7 @@ public final class Session: @unchecked Sendable {
         case "commit":
             guard joined else { return }
             let before = try? device.safetyNumber(conversationId: group)
+            let count = (try? device.memberKeys(conversationId: group))?.count ?? 0
             if (try? device.process(conversationId: group, message: message.ciphertext)) == nil {
                 // Lỗi ở commit đáng lẽ áp dụng được: trạng thái đã lệch.
                 if let epoch = try? device.epoch(conversationId: group), epoch <= message.epoch {
@@ -437,7 +438,17 @@ public final class Session: @unchecked Sendable {
             } else if (try? device.isMember(conversationId: group)) != true {
                 data.chats[peerId]?.joined = false
             } else if before != (try? device.safetyNumber(conversationId: group)) {
-                notice(peerId, "Danh sách thiết bị trong cuộc trò chuyện đã thay đổi", seq: message.seq)
+                let now = (try? device.memberKeys(conversationId: group))?.count ?? 0
+                let name = data.chats[peerId]?.peer.display_name ?? ""
+                // Thêm thiết bị là do chính chủ tự vào; gỡ thì bên nào cũng có thể gửi commit.
+                let text = if now > count {
+                    own ? "Bạn vừa đăng nhập trên một thiết bị khác" : "\(name) vừa đăng nhập trên một thiết bị mới"
+                } else if now < count {
+                    "Một thiết bị cũ đã được gỡ khỏi cuộc trò chuyện"
+                } else {
+                    "Khoá bảo mật của cuộc trò chuyện đã thay đổi"
+                }
+                notice(peerId, text, seq: message.seq)
             }
         case "receipt":
             // Đọc không được (thiết bị mới) thì bỏ qua, không cần báo.

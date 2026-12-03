@@ -52,9 +52,12 @@ struct MainView: View {
         NavigationSplitView {
             List(selection: $model.selected) {
                 Section("Tìm theo số điện thoại") {
-                    TextField("Nhập số rồi Enter", text: $phone).onSubmit {
-                        model.perform { model.selected = try await model.session?.find(phone: phone) }
-                    }
+                    TextField("Số điện thoại", text: $phone, prompt: Text("Nhập số rồi Enter"))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit {
+                            model.perform { model.selected = try await model.session?.find(phone: phone) }
+                        }
                 }
                 chatSection("Tin nhắn", found.filter { !$0.pending })
                 chatSection("Tin nhắn chờ", found.filter(\.pending))
@@ -122,7 +125,7 @@ struct MainView: View {
                         VStack(alignment: .leading) {
                             Text(chat.peer.display_name).bold(chat.unread != nil)
                             // Khi đang tìm thì hiện tin khớp mới nhất.
-                            Text((query.isEmpty ? chat.lines.last : chat.matches(query).last)?.text ?? "")
+                            Text((query.isEmpty ? chat.lastMessage : chat.matches(query).last)?.text ?? "Chưa có tin nhắn")
                                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                         Spacer()

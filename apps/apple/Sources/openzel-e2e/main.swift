@@ -193,6 +193,13 @@ try await b.sendFile(photo, name: "anh.jpg", to: a.me)
 await eventually("A nhan anh") { await lastFile(a, bUser.id)?.name == "anh.jpg" }
 check(!hasLocation(try await a.fileData(await lastFile(a, bUser.id)!)), "anh gui di khong con vi tri")
 
+func notices(_ session: Session, _ peer: String) async -> [String] {
+    await chat(session, peer)?.lines.filter { $0.kind == .notice }.map(\.text) ?? []
+}
+check(await notices(a, bUser.id).contains("Binh vừa đăng nhập trên một thiết bị mới"), "A duoc bao Binh co thiet bi moi")
+check(await notices(b, a.me.id).contains("Bạn vừa đăng nhập trên một thiết bị khác"), "may cu cua B duoc bao")
+check(await chat(a, bUser.id)?.lastMessage?.kind != .notice, "xem truoc khong lay thong bao")
+
 // Go may thu nhat.
 try await newB.removeDevice(b.deviceId)
 do {
