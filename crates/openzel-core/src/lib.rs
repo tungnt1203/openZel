@@ -56,6 +56,8 @@ pub struct Device {
 fn join_config() -> MlsGroupJoinConfig {
     MlsGroupJoinConfig::builder()
         .use_ratchet_tree_extension(true)
+        // Commit gửi dạng công khai để server kiểm tra được. Tin nhắn vẫn luôn mã hoá.
+        .wire_format_policy(MIXED_PLAINTEXT_WIRE_FORMAT_POLICY)
         .build()
 }
 
@@ -69,9 +71,12 @@ impl Inner {
 
     fn group(&self, conversation_id: &str) -> Result<MlsGroup, CoreError> {
         let id = GroupId::from_slice(conversation_id.as_bytes());
-        MlsGroup::load(self.provider.storage(), &id)
+        let mut group = MlsGroup::load(self.provider.storage(), &id)
             .map_err(mls)?
-            .ok_or_else(|| CoreError::Mls("chua co nhom".into()))
+            .ok_or_else(|| CoreError::Mls("chua co nhom".into()))?;
+        // Nhóm tạo từ bản trước còn giữ cấu hình cũ.
+        group.set_configuration(self.provider.storage(), &join_config()).map_err(mls)?;
+        Ok(group)
     }
 
     fn group_info(&self, group: &MlsGroup) -> Result<Vec<u8>, CoreError> {
@@ -191,6 +196,7 @@ impl Device {
         let config = MlsGroupCreateConfig::builder()
             .ciphersuite(SUITE)
             .use_ratchet_tree_extension(true)
+            .wire_format_policy(MIXED_PLAINTEXT_WIRE_FORMAT_POLICY)
             .build();
         let mut group = MlsGroup::new_with_group_id(
             &inner.provider,

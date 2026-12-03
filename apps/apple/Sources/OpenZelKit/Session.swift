@@ -347,6 +347,7 @@ public final class Session: @unchecked Sendable {
 
     private func sorted() -> [Chat] {
         data.chats.values.sorted {
+            if ($0.pinned == true) != ($1.pinned == true) { return $0.pinned == true }
             if $0.lastActivity != $1.lastActivity { return $0.lastActivity > $1.lastActivity }
             return ($0.peer.display_name, $0.id) < ($1.peer.display_name, $1.id)
         }
@@ -469,9 +470,14 @@ public final class Session: @unchecked Sendable {
             if joined,
                case .application(let plaintext)? = try? device.process(conversationId: group, message: message.ciphertext) {
                 let content = Content(decoding: plaintext)
+                if content.isControl {
+                    applyControl(content, from: message.sender_id, peerId: peerId)
+                    return
+                }
                 data.chats[peerId]?.lines.append(ChatLine(
                     id: message.client_msg_id, kind: own ? .mine : .theirs,
-                    text: content.display, seq: message.seq, date: message.date, file: content.file))
+                    text: content.display, seq: message.seq, date: message.date, file: content.file,
+                    reply: content.quote))
                 if !own {
                     let unread = data.chats[peerId]?.unread ?? 0
                     data.chats[peerId]?.unread = unread + 1
@@ -480,6 +486,40 @@ public final class Session: @unchecked Sendable {
                 notice(peerId, "Có tin không đọc được trên thiết bị này", seq: message.seq)
             }
         }
+    }
+
+    /// Áp dụng cảm xúc hoặc thu hồi lên tin đã có. Không thấy tin đích thì bỏ qua.
+    private func applyControl(_ content: Content, from sender: String, peerId: String) {
+        guard var lines = data.chats[peerId]?.lines else { return }
+        switch content {
+        case .react(let target, let emoji):
+            // `emoji` đến từ người kia: chỉ nhận một ký tự.
+            guard emoji.count <= 1,
+                  let index = lines.firstIndex(where: { $0.id == target && $0.kind != .notice }),
+                  lines[index].recalled != true
+            else { return }
+            var reactions = lines[index].reactions ?? [:]
+            reactions[sender] = emoji.isEmpty ? nil : emoji
+            lines[index].reactions = reactions.isEmpty ? nil : reactions
+        case .recall(let target):
+            // Chỉ người gửi tin gốc được thu hồi.
+            let kind: ChatLine.Kind = sender == me.id ? .mine : .theirs
+            guard let index = lines.firstIndex(where: { $0.id == target && $0.kind == kind }) else { return }
+            if let file = lines[index].file, let path = try? cachePath(file.id) {
+                try? FileManager.default.removeItem(at: path)
+            }
+            lines[index].text = recalledText
+            lines[index].file = nil
+            lines[index].reply = nil
+            lines[index].reactions = nil
+            lines[index].recalled = true
+            for other in lines.indices where lines[other].reply?.id == target {
+                lines[other].reply?.text = recalledText
+            }
+        default:
+            return
+        }
+        data.chats[peerId]?.lines = lines
     }
 
     /// Thiết bị chưa có trong nhóm tự thêm mình bằng external commit.
@@ -588,12 +628,54 @@ public final class Session: @unchecked Sendable {
         return try await pending.wait(frame.client_msg_id) { try await socket.send(.string(text)) }
     }
 
-    public func send(_ text: String, to peer: User) async throws {
+    public func send(_ text: String, to peer: User, replyingTo line: ChatLine? = nil) async throws {
+        let quote = line.map {
+            Quote(id: $0.id, from: $0.kind == .mine ? me.id : peer.id, text: String($0.text.prefix(100)))
+        }
+        try await send(quote.map { .reply(text, $0) } ?? .text(text), to: peer)
+    }
+
+    /// `emoji` rỗng là bỏ cảm xúc đã thả.
+    public func react(_ emoji: String, to lineId: String, peer: User) async throws {
+        try await send(.react(target: lineId, emoji: emoji), to: peer)
+    }
+
+    /// Thu hồi ở cả hai bên. Bản app cũ và file đã lưu ra ngoài thì không thu hồi được.
+    public func recall(_ lineId: String, peer: User) async throws {
+        try await send(.recall(target: lineId), to: peer)
+    }
+
+    private func send(_ content: Content, to peer: User) async throws {
         try await queue.run { [self] in
             if data.chats[peer.id] == nil { data.chats[peer.id] = Chat(peer: peer) }
             try await ensureGroup(peer.id)
-            try enqueue(.text(text), peerId: peer.id, id: newId())
+            try enqueue(content, peerId: peer.id, id: newId())
             try await flush()
+        }
+    }
+
+    // MARK: - Chỉ trên máy này
+
+    public func deleteLine(_ lineId: String, peerId: String) async throws {
+        try await queue.run { [self] in
+            // Tin còn chờ gửi thì không xoá, vì nó vẫn sẽ được gửi đi.
+            guard !data.outbox.contains(where: { $0.clientMsgId == lineId }) else { return }
+            data.chats[peerId]?.lines.removeAll { $0.id == lineId && $0.kind != .notice }
+            try save()
+        }
+    }
+
+    public func setPinned(_ on: Bool, peerId: String) async throws {
+        try await queue.run { [self] in
+            data.chats[peerId]?.pinned = on ? true : nil
+            try save()
+        }
+    }
+
+    public func setMuted(_ on: Bool, peerId: String) async throws {
+        try await queue.run { [self] in
+            data.chats[peerId]?.muted = on ? true : nil
+            try save()
         }
     }
 
@@ -637,20 +719,30 @@ public final class Session: @unchecked Sendable {
         let ciphertext = try device.encrypt(conversationId: group, plaintext: try content.encoded())
         data.outbox.append(Outgoing(
             peerId: peerId, clientMsgId: id,
-            epoch: try device.epoch(conversationId: group), ciphertext: ciphertext))
+            epoch: try device.epoch(conversationId: group), ciphertext: ciphertext,
+            content: try content.encoded()))
+        // Cảm xúc và thu hồi chỉ áp dụng khi server đã nhận.
+        if content.isControl { return }
         data.chats[peerId]?.lines.append(ChatLine(
-            id: id, kind: .mine, text: content.display, date: Date(), file: content.file))
+            id: id, kind: .mine, text: content.display, date: Date(), file: content.file,
+            reply: content.quote))
     }
 
     private func flush() async throws {
         var retries = 0
+        // Cảm xúc, thu hồi không có dòng riêng để ghi lỗi: báo cho người gọi.
+        var rejected: APIError?
         while let item = data.outbox.first {
             let line = data.chats[item.peerId]?.lines.firstIndex { $0.id == item.clientMsgId }
             do {
                 let reply = try await transmit(Frame(
                     to: item.peerId, client_msg_id: item.clientMsgId, kind: "application",
                     epoch: item.epoch, ciphertext: item.ciphertext))
-                if let line { data.chats[item.peerId]?.lines[line].seq = reply.seq }
+                if let line {
+                    data.chats[item.peerId]?.lines[line].seq = reply.seq
+                } else if let content = item.content {
+                    applyControl(Content(decoding: content), from: me.id, peerId: item.peerId)
+                }
                 data.outbox.removeFirst()
             } catch let error as APIError {
                 // Mất mạng hoặc quá nhanh: giữ nguyên bản mã, gửi lại sau.
@@ -663,11 +755,12 @@ public final class Session: @unchecked Sendable {
                     continue
                 }
                 data.outbox.removeFirst()
-                if let line { data.chats[item.peerId]?.lines[line].failed = error.code }
+                if let line { data.chats[item.peerId]?.lines[line].failed = error.code } else { rejected = error }
             }
             retries = 0
             try save()
         }
+        if let rejected { throw rejected }
     }
 
     /// Khoá nhóm đã đổi: mọi tin đang chờ của người này đều cũ. Mã hoá lại cả loạt
@@ -678,6 +771,7 @@ public final class Session: @unchecked Sendable {
         let stale = data.outbox.filter { $0.peerId == peerId }
         data.outbox.removeAll { $0.peerId == peerId }
         let contents: [Content] = stale.compactMap { item in
+            if let content = item.content { return Content(decoding: content) }
             guard let line = data.chats[peerId]?.lines.first(where: { $0.kind == .mine && $0.id == item.clientMsgId })
             else { return nil }
             return line.file.map(Content.file) ?? .text(line.text)

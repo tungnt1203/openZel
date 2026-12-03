@@ -14,6 +14,10 @@ public struct ChatLine: Codable, Identifiable, Hashable {
     /// Giờ server nhận tin; tin đang gửi dùng giờ của máy. Dữ liệu cũ không có.
     public var date: Date?
     public var file: FileRef?
+    public var reply: Quote?
+    /// Cảm xúc theo id người thả.
+    public var reactions: [String: String]?
+    public var recalled: Bool?
 }
 
 public struct Chat: Codable, Identifiable, Hashable {
@@ -33,6 +37,9 @@ public struct Chat: Codable, Identifiable, Hashable {
     public var peerReadSeq: Int?
     /// "Đã xem" cuối cùng mình đã gửi.
     var sentReadSeq: Int?
+    /// Ghim và tắt thông báo chỉ áp dụng trên máy này.
+    public var pinned: Bool?
+    public var muted: Bool?
     /// Tin thật gần nhất, bỏ qua thông báo hệ thống.
     public var lastMessage: ChatLine? { lines.last { $0.kind != .notice } }
     public var lastActivity: Date { lines.last { $0.date != nil }?.date ?? .distantPast }
@@ -58,6 +65,8 @@ struct Outgoing: Codable, Equatable {
     let clientMsgId: String
     let epoch: UInt64
     let ciphertext: Data
+    /// Bản rõ, để mã hoá lại khi khoá nhóm đổi. Dữ liệu cũ không có.
+    var content: Data?
 }
 
 /// Mọi thứ app cần nhớ. Trạng thái MLS và tin nhắn nằm chung một file,
