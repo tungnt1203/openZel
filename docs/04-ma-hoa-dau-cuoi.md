@@ -39,6 +39,15 @@ Khi tạo nhóm, người gửi mời mọi thiết bị của người nhận v
 
 Server quyết định danh sách khoá đang hoạt động, nên server có thể khiến một thiết bị bị xoá khỏi nhóm (thiết bị đó sẽ tự vào lại), hoặc tự thêm thiết bị lạ bằng tài khoản. Mã an toàn đổi trong cả hai trường hợp.
 
+## Server kiểm tra welcome và commit
+Server dựng cây khoá công khai từ `group_info` đang lưu rồi áp commit lên. Nó không có khoá nào để đọc tin.
+
+- Nhóm mới: đúng mã nhóm, mọi lá là thiết bị đang hoạt động của hai người với đúng danh tính, có máy gửi
+- Commit: chỉ được xoá thiết bị không còn hoạt động; lá mới chỉ có thể là chính máy đang gửi (external commit)
+- `group_info` mới phải khớp nhóm sau commit
+
+Đổi lại, server thấy được commit: ai thêm, xoá thiết bị nào. Nội dung Welcome không được xem. App bản trước gửi commit mã hoá nên bị từ chối, phải cập nhật.
+
 ## Chống mạo danh
 Server phát khoá công khai nên có thể tráo khoá. Hai người so **mã an toàn** (số hoặc QR). App cảnh báo khi khoá của người đang chat thay đổi.
 

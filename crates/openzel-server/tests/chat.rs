@@ -388,3 +388,63 @@ async fn files_need_an_accepted_chat_and_membership() {
     http(&s, &b, "PUT", &format!("/v1/blocks/{}", a.id), Value::Null).await;
     assert_eq!(raw(&s, &a, "POST", &upload, vec![1; 100]).await.0, 403);
 }
+
+#[tokio::test]
+async fn server_rejects_commits_and_groups_it_should_not_accept() {
+    let s = server().await;
+    let (a, b, c) = (client(&s).await, client(&s).await, client(&s).await);
+    befriend(&s, &a, &b).await;
+    befriend(&s, &a, &c).await;
+    let mut wa = connect(&s, &a).await;
+    let group = group_id(&a, &b);
+    let claim = |to: &Client| format!("/v1/users/{}/key-packages/claim", to.id);
+
+    // Welcome lén thêm người thứ ba.
+    let (_, kp_b) = http(&s, &a, "POST", &claim(&b), Value::Null).await;
+    let (_, kp_c) = http(&s, &a, "POST", &claim(&c), Value::Null).await;
+    let mut both = packages(&kp_b);
+    both.extend(packages(&kp_c));
+    let h = a.device.create_group(group.clone(), both).unwrap();
+    let r = send(&mut wa, &frame(&b, Uuid::new_v4(), "welcome", 1, &h.message, Some(&h.group_info))).await;
+    assert_eq!(r["code"], "invalid_commit", "{r}");
+    a.device.discard_group(group.clone()).unwrap();
+
+    // group_info bịa.
+    let r = send(&mut wa, &frame(&b, Uuid::new_v4(), "welcome", 1, b"x", Some(b"y"))).await;
+    assert_eq!(r["code"], "invalid_commit", "{r}");
+
+    // Mã nhóm của cặp khác.
+    let c_packages = client(&s).await;
+    let h = c_packages.device.create_group("khac".into(), vec![b.device.key_package().unwrap()]).unwrap();
+    let r = send(&mut wa, &frame(&b, Uuid::new_v4(), "welcome", 1, &h.message, Some(&h.group_info))).await;
+    assert_eq!(r["code"], "invalid_commit", "{r}");
+
+    // Nhóm hợp lệ (gói dùng lại được của B chỉ cần đúng thiết bị).
+    let h = a.device.create_group(group.clone(), vec![b.device.key_package().unwrap()]).unwrap();
+    let r = send(&mut wa, &frame(&b, Uuid::new_v4(), "welcome", 1, &h.message, Some(&h.group_info))).await;
+    assert_eq!(r["type"], "ack", "{r}");
+
+    // Xoá thiết bị đang hoạt động của người kia.
+    let before = a.device.export_state().unwrap();
+    let remove = a.device.remove_devices(group.clone(), vec![]).unwrap().unwrap();
+    let bad = frame(&b, Uuid::new_v4(), "commit", 1, &remove.message, Some(&remove.group_info));
+    let r = send(&mut wa, &bad).await;
+    assert_eq!(r["code"], "invalid_commit", "{r}");
+    let a_device = Device::restore(before).unwrap();
+
+    // Tin thường vẫn gửi được: commit bị từ chối không đổi epoch.
+    let data = a_device.encrypt(group.clone(), b"con song".to_vec()).unwrap();
+    let r = send(&mut wa, &frame(&b, Uuid::new_v4(), "application", 1, &data, None)).await;
+    assert_eq!(r["type"], "ack", "{r}");
+
+    // Máy đã gỡ thì xoá được; group_info phải khớp commit.
+    let uri = format!("/v1/devices/{}", b.device_id);
+    assert_eq!(http(&s, &b, "DELETE", &uri, Value::Null).await.0, 204);
+    let remove = a_device.remove_devices(group.clone(), vec![]).unwrap().unwrap();
+    let stale = frame(&b, Uuid::new_v4(), "commit", 1, &remove.message, Some(&h.group_info));
+    let r = send(&mut wa, &stale).await;
+    assert_eq!(r["code"], "invalid_commit", "{r}");
+    let good = frame(&b, Uuid::new_v4(), "commit", 1, &remove.message, Some(&remove.group_info));
+    let r = send(&mut wa, &good).await;
+    assert_eq!(r["type"], "ack", "{r}");
+}

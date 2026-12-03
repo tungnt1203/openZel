@@ -8,6 +8,8 @@ Tiến độ: bước 0, 1, 2 và 3 đã xong code và test, chờ người dùn
 
 Làm chen trước bước 4 (chốt ngày 2026-12-03): trả lời, cảm xúc, thu hồi, chuyển tiếp, xoá ở máy, ghim, tắt thông báo, báo tin mới trên Dock. Đã xong code và test, chờ người dùng thử app. Khi làm nhóm: chỉ bạn bè của quản trị được thêm vào nhóm.
 
+Bước 4 chia ba phần: (4a) server kiểm tra welcome và commit — xong code và test; (4b) server: bảng thành viên, quyền, API nhóm; (4c) lõi và app.
+
 ## Thứ tự đề xuất
 
 | Bước | Việc | Cỡ | Vì sao ở vị trí này |

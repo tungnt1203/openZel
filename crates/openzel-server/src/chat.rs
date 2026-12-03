@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 use crate::{
     devices::{decode, NO_DEVICE},
-    social, ApiError, App, Session,
+    mls, social, ApiError, App, Session,
 };
 
 const MAX_CIPHERTEXT: usize = 32 * 1024;
@@ -417,6 +417,36 @@ async fn store(
         (Some(c), _) if c.epoch != msg.epoch => return Err("stale_epoch".into()),
         (Some(c), _) => (c.id, c.recipient_accepted),
     };
+
+    // Chỉ nhận welcome và commit mà server kiểm tra được.
+    if matches!(msg.kind, MessageKind::Welcome | MessageKind::Commit) {
+        let devices: mls::Devices = sqlx::query_as::<_, (Vec<u8>, Uuid)>(
+            "SELECT signature_public_key, user_id FROM devices
+             WHERE user_id IN ($1, $2) AND revoked_at IS NULL",
+        )
+        .bind(low)
+        .bind(high)
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .collect();
+        let key: Vec<u8> = sqlx::query_scalar("SELECT signature_public_key FROM devices WHERE id = $1")
+            .bind(session.device_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        let sender = mls::Sender { user: me, key: &key };
+        let info = group_info.as_deref().ok_or("invalid")?;
+        let valid = if msg.kind == MessageKind::Welcome {
+            mls::new_group(&format!("{low}:{high}"), info, msg.epoch, &sender, &devices)
+        } else {
+            let previous: Vec<u8> = sqlx::query_scalar("SELECT group_info FROM conversations WHERE id = $1")
+                .bind(conversation)
+                .fetch_one(&mut *tx)
+                .await?;
+            mls::commit(&previous, &ciphertext, info, &sender, &devices)
+        };
+        valid.ok_or("invalid_commit")?;
+    }
 
     match msg.kind {
         MessageKind::Commit => {

@@ -73,7 +73,8 @@ Mã lỗi khác: `no_group` (chưa có welcome), `pending_limit` (đã gửi 5 t
 ## Quy ước cho client
 - Mã nhóm MLS là `<id nhỏ>:<id lớn>` của hai người, dạng chữ thường
 - `epoch`: với `welcome` và `application` là epoch hiện tại của nhóm sau khi tạo tin; với `commit` là epoch mà commit dựa trên (trước khi áp dụng). Server tăng epoch sau mỗi commit
-- Server không đọc nội dung MLS nên tin vào `epoch` client khai
+- Welcome và commit được server kiểm tra (xem 04). Không đạt thì trả `invalid_commit`. Tin `application`, `receipt` thì server không đọc được nên tin vào `epoch` client khai
+- Commit gửi dạng MLS `PublicMessage`
 - Tin đẩy qua WebSocket có thể đến lệch thứ tự. Thấy hổng `seq` thì tải lại bằng `after` và xử lý theo thứ tự
 - Bỏ qua tin do chính **thiết bị** này gửi (`sender_device_id`). Tin từ thiết bị khác của mình vẫn phải xử lý
 - Tin được đẩy tới mọi thiết bị của người nhận và thiết bị khác của người gửi
