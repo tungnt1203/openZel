@@ -531,4 +531,34 @@ async fn groups_enforce_membership_and_removed_members_lose_access() {
     assert_eq!(http(&s, &a, "DELETE", &format!("{members}/{}", a.id), Value::Null).await.0, 204);
     let (_, list) = http(&s, &b, "GET", "/v1/groups", Value::Null).await;
     assert_eq!(list[0]["members"], json!([{"id": b.id, "display_name": "An", "admin": true}]));
+
+    // Thêm lại C bằng commit kèm welcome: C đọc được tin gửi trước khi mình kết nối.
+    assert_eq!(http(&s, &b, "POST", &format!("/v1/friends/{}", c.id), Value::Null).await.0, 200);
+    http(&s, &c, "POST", &format!("/v1/friends/{}", b.id), Value::Null).await;
+    assert_eq!(http(&s, &b, "POST", &members, json!({"user_id": c.id})).await.0, 204);
+    // Quản trị cũ đã rời nhưng lá còn đó: xoá trước.
+    let mut wb = connect(&s, &b).await;
+    let keys = vec![b.device.public_key().unwrap()];
+    let remove = b.device.remove_devices(group.clone(), keys).unwrap().unwrap();
+    let r = send(&mut wb, &to("commit", 3, &remove.message, Some(&remove.group_info))).await;
+    assert_eq!(r["type"], "ack", "{r}");
+    let before = r["seq"].as_i64().unwrap();
+    let added = b
+        .device
+        .add_members(group.clone(), vec![c.device.key_package().unwrap()])
+        .unwrap()
+        .unwrap();
+    let mut frame = to("commit", 4, &added.commit, Some(&added.group_info));
+    frame["welcome"] = json!(b64(&added.welcome));
+    let r = send(&mut wb, &frame).await;
+    assert_eq!(r["type"], "ack", "{r}");
+    let later = b.device.encrypt(group.clone(), b"C chua online".to_vec()).unwrap();
+    assert_eq!(send(&mut wb, &to("application", 5, &later, None)).await["type"], "ack");
+    let (_, list) = http(&s, &c, "GET", &uri, Value::Null).await;
+    let kinds: Vec<&str> = list.as_array().unwrap().iter().map(|m| m["kind"].as_str().unwrap()).collect();
+    assert!(list[0]["seq"].as_i64().unwrap() <= before);
+    assert_eq!(kinds, ["commit", "commit", "welcome", "application"]);
+    c.device.discard_group(group.clone()).unwrap();
+    c.device.join(unb64(&list[2]["ciphertext"])).unwrap();
+    assert_eq!(read(&c, &group, &list[3]), "C chua online");
 }

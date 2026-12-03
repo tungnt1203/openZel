@@ -241,7 +241,7 @@ try await a.sync()
 // Dung het khoa thi app tai them khi ket noi lai.
 let phoneC = newPhone()
 try await Session.register(server: server, phone: phoneC, password: "mat-khau-thu", name: "C")
-let c = try await signIn(phoneC, "c")
+var c = try await signIn(phoneC, "c")
 for _ in 0..<17 { try await c.claimKeyPackages(b.me.id) }
 check(try await b.unusedKeyPackages() < 5, "khoa sap het")
 try await b.connect()
@@ -401,8 +401,11 @@ check(await chat(b, group.id)?.members?.count == 2, "danh sach thanh vien")
 try await b.send("chao lai", to: group)
 await eventually("A nhan trong nhom") { await texts(a, group.id).last == "chao lai" }
 
-try await c.connect()
+// C dang offline luc duoc them.
+await c.logout()
 try await a.addMember(c.me.id, to: group.id)
+try await a.send("gui luc C offline", to: group)
+c = try await signIn(phoneC, "c")
 await eventually("C vao nhom") {
     try? await c.sync()
     return await chat(c, group.id)?.members?.count == 3
@@ -410,7 +413,7 @@ await eventually("C vao nhom") {
 try await a.send("co C roi", to: group)
 await eventually("C doc duoc tin moi, khong thay tin cu") {
     try? await c.sync()
-    return await texts(c, group.id) == ["co C roi"]
+    return await texts(c, group.id) == ["gui luc C offline", "co C roi"]
 }
 await eventually("B cung nhan") { await texts(b, group.id).last == "co C roi" }
 let fromA = await chat(c, group.id)!.lines.last!

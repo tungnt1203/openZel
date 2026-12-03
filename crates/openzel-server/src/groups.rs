@@ -272,11 +272,19 @@ pub(crate) async fn store(
     app: &App,
     session: &Session,
     msg: Outgoing,
-) -> Result<(i64, Option<(Message, Vec<Uuid>)>), Failure> {
+) -> Result<(i64, Option<(Vec<Message>, Vec<Uuid>)>), Failure> {
     let me = session.user_id;
     let id = msg.to;
-    let ciphertext = decode(&msg.ciphertext, MAX_CIPHERTEXT).ok_or("invalid")?;
-    // Nhóm đông thì `group_info` lớn hơn một tin thường.
+    // Nhóm đông thì `welcome` và `group_info` lớn hơn một tin thường.
+    let max = if msg.kind == MessageKind::Application { MAX_CIPHERTEXT } else { 4 * MAX_CIPHERTEXT };
+    let ciphertext = decode(&msg.ciphertext, max).ok_or("invalid")?;
+    let welcome = match &msg.welcome {
+        Some(data) if msg.kind == MessageKind::Commit => {
+            Some(decode(data, 4 * MAX_CIPHERTEXT).ok_or("invalid")?)
+        }
+        Some(_) => return Err("invalid".into()),
+        None => None,
+    };
     let group_info = match (msg.kind, &msg.group_info) {
         (MessageKind::Application, _) => None,
         (MessageKind::Welcome | MessageKind::Commit, Some(data)) => {
@@ -343,7 +351,7 @@ pub(crate) async fn store(
         let clean = if msg.kind == MessageKind::Welcome {
             mls::new_group(&id.to_string(), info, msg.epoch, &sender, &devices).map(|()| true)
         } else {
-            mls::commit(&previous, &ciphertext, info, &sender, &devices)
+            mls::commit(&previous, &ciphertext, info, &sender, &devices, true)
         }
         .ok_or("invalid_commit")?;
         let next = if msg.kind == MessageKind::Welcome { msg.epoch } else { epoch + 1 };
@@ -355,13 +363,46 @@ pub(crate) async fn store(
             .execute(&mut *tx)
             .await?;
     }
+    let kind = msg.kind;
+    let epoch = msg.epoch;
+    let first = insert(&mut tx, session, id, msg.client_msg_id, kind, epoch, ciphertext, msg.ciphertext).await?;
+    let seq = first.seq;
+    let mut messages = vec![first];
+    // `welcome` đi ngay sau commit, trong cùng transaction.
+    if let (Some(data), Some(text)) = (welcome, msg.welcome) {
+        let welcome = insert(
+            &mut tx, session, id, Uuid::new_v4(), MessageKind::Welcome, epoch + 1, data, text,
+        )
+        .await?;
+        messages.push(welcome);
+    }
+    let recipients: Vec<Uuid> = sqlx::query_scalar("SELECT user_id FROM group_members WHERE conversation_id = $1")
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok((seq, Some((messages, recipients))))
+}
+
+/// Cấp `seq` và lưu một tin của nhóm.
+#[allow(clippy::too_many_arguments)]
+async fn insert(
+    tx: &mut PgConnection,
+    session: &Session,
+    id: Uuid,
+    client_msg_id: Uuid,
+    kind: MessageKind,
+    epoch: i64,
+    data: Vec<u8>,
+    ciphertext: String,
+) -> Result<Message, sqlx::Error> {
     let seq: i64 = sqlx::query_scalar(
         "UPDATE conversations SET last_seq = last_seq + 1 WHERE id = $1 RETURNING last_seq",
     )
     .bind(id)
     .fetch_one(&mut *tx)
     .await?;
-    let kind = match msg.kind {
+    let name = match kind {
         MessageKind::Welcome => "welcome",
         MessageKind::Commit => "commit",
         _ => "application",
@@ -374,29 +415,23 @@ pub(crate) async fn store(
     )
     .bind(id)
     .bind(seq)
-    .bind(me)
-    .bind(msg.client_msg_id)
-    .bind(kind)
-    .bind(msg.epoch)
-    .bind(ciphertext)
+    .bind(session.user_id)
+    .bind(client_msg_id)
+    .bind(name)
+    .bind(epoch)
+    .bind(data)
     .bind(session.device_id)
-    .fetch_one(&mut *tx)
+    .fetch_one(tx)
     .await?;
-    let recipients: Vec<Uuid> = sqlx::query_scalar("SELECT user_id FROM group_members WHERE conversation_id = $1")
-        .bind(id)
-        .fetch_all(&mut *tx)
-        .await?;
-    tx.commit().await?;
-    let message = Message {
+    Ok(Message {
         conversation_id: id,
         seq,
-        sender_id: me,
+        sender_id: session.user_id,
         sender_device_id: session.device_id,
-        client_msg_id: msg.client_msg_id,
-        kind: msg.kind,
-        epoch: msg.epoch,
-        ciphertext: msg.ciphertext,
+        client_msg_id,
+        kind,
+        epoch,
+        ciphertext,
         created_at,
-    };
-    Ok((seq, Some((message, recipients))))
+    })
 }
