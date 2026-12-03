@@ -540,6 +540,42 @@ try await a.setAvatar(nil)
 seen = try await b.profiles([a.me.id])
 check(seen[0].avatar == nil, "xoa anh dai dien")
 check((try? await b.avatar(a.me.id)) == nil, "anh da xoa khong tai duoc")
+// Anh bia, trang thai hoat dong, ma ket ban, doi mat khau.
+try await a.setCover(jpegWithLocation())
+let banner = try await b.cover(a.me.id)
+let bannerSource = CGImageSourceCreateWithData(banner as CFData, nil)!
+let bannerInfo = CGImageSourceCopyPropertiesAtIndex(bannerSource, 0, nil) as! [CFString: Any]
+check(bannerInfo[kCGImagePropertyPixelWidth] as? Int == 960 && bannerInfo[kCGImagePropertyPixelHeight] as? Int == 360,
+      "anh bia dung co")
+check(!hasLocation(banner), "anh bia khong con vi tri")
+try await a.setCover(nil)
+check((try? await b.cover(a.me.id)) == nil, "xoa anh bia")
+
+try await a.connect()
+await eventually("ban be thay dang hoat dong") { (try? await b.profiles([a.me.id]))?.first?.online == true }
+try await a.setShowOnline(false)
+let hidden = try await b.profiles([a.me.id])[0]
+check(!hidden.online && hidden.last_seen == nil && hidden.show_online == nil, "tat thi khong ai thay")
+check(try await a.profiles([a.me.id])[0].show_online == false, "minh thay cai dat cua minh")
+try await a.setShowOnline(true)
+check(Timeline.lastSeen(Date(timeIntervalSinceNow: -30)) == "Vừa truy cập"
+    && Timeline.lastSeen(Date(timeIntervalSinceNow: -7200)) == "Hoạt động 2 giờ trước", "nhan lan truy cap cuoi")
+
+let qr = NSMutableData()
+let qrOutput = CGImageDestinationCreateWithData(qr, UTType.png.identifier as CFString, 1, nil)!
+CGImageDestinationAddImage(qrOutput, FriendCode.qrImage(for: a.me.id)!, nil)
+CGImageDestinationFinalize(qrOutput)
+check(FriendCode.userId(inImage: qr as Data) == a.me.id, "doc lai ma QR")
+check(FriendCode.userId(from: " openzel:user:\(a.me.id) ") == a.me.id
+    && FriendCode.userId(from: "openzel:user:../x") == nil, "chi nhan ma dung dang")
+
+do {
+    try await a.changePassword(old: "sai-mat-khau", new: "mat-khau-moi")
+    check(false, "sai mat khau cu phai bi tu choi")
+} catch { check((error as? APIError)?.code == "wrong_password", "sai mat khau cu bi tu choi") }
+try await a.changePassword(old: "mat-khau-thu", new: "mat-khau-moi")
+check((try? await a.friends()) != nil, "phien dang dung van con")
+
 try await b.block(a.me.id)
 try await a.send("bi chan", to: bUser)
 check(await chat(a, bUser.id)?.lines.last?.failed == "cannot_send", "bi chan thi tin bao loi")

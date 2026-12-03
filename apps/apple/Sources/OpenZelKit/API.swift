@@ -29,6 +29,12 @@ public struct Profile: Codable, Hashable, Sendable {
     public let bio: String
     /// Đổi mỗi lần đổi ảnh; `nil` là chưa có.
     public let avatar: String?
+    public let cover: String?
+    /// Chỉ có với bạn bè đang cho xem trạng thái.
+    public let online: Bool
+    public let last_seen: String?
+    /// Cài đặt của chính mình.
+    public let show_online: Bool?
     public let gender: String?
     public let birthday: String?
 }
@@ -59,6 +65,14 @@ public struct DeviceInfo: Codable, Identifiable, Hashable {
     public let current: Bool
 }
 
+func serverDate(_ text: String) -> Date? {
+    try? Date(text, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+}
+
+extension Profile {
+    public var lastSeenDate: Date? { last_seen.flatMap(serverDate) }
+}
+
 struct RemoteMessage: Codable {
     let seq: Int
     let sender_id: String
@@ -69,9 +83,7 @@ struct RemoteMessage: Codable {
     let ciphertext: Data
     let created_at: String
 
-    var date: Date? {
-        try? Date(created_at, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true))
-    }
+    var date: Date? { serverDate(created_at) }
 }
 
 /// Mã lỗi do server trả, hoặc `offline`.

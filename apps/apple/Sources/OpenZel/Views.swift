@@ -162,6 +162,7 @@ struct MainView: View {
                     model.perform { model.selected = try await model.session?.find(phone: phone) }
                 }
         }
+        Section("Thêm bạn bằng mã QR") { AddByCode(model: model) }
         userSection("Lời mời kết bạn", matching(model.friends.incoming))
         userSection("Bạn bè (\(model.friends.friends.count))", matching(model.friends.friends))
         Section("Nhóm") {
@@ -193,6 +194,15 @@ struct MainView: View {
                 }
             }
             Toggle("Cho người khác biết khi tôi đã xem", isOn: $model.sendsReadReceipts)
+            if let me = model.session?.me, let shown = model.profiles[me.id]?.show_online {
+                Toggle("Cho bạn bè thấy tôi đang hoạt động", isOn: Binding(get: { shown }, set: { on in
+                    model.perform {
+                        try await model.session?.setShowOnline(on)
+                        try await model.loadProfiles()
+                    }
+                }))
+            }
+            PasswordForm(model: model)
             Button("Đóng") { showingDevices = false }.frame(maxWidth: .infinity, alignment: .trailing)
         }
         .padding(20)
@@ -431,6 +441,7 @@ struct ChatView: View {
             .disabled(chat?.left == true)
         }
         .navigationTitle(peer.display_name)
+        .navigationSubtitle(model.profiles[peer.id].flatMap(presence) ?? "")
         // Đổi hội thoại thì bỏ bản đang ghi.
         .onDisappear { _ = recorder.stop(keep: false) }
         .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.item]) { result in
@@ -818,6 +829,17 @@ struct Avatar: View {
     @Environment(AppModel.self) private var model: AppModel?
 
     var body: some View {
+        picture.overlay(alignment: .bottomTrailing) {
+            // Chấm xanh: bạn bè đang hoạt động. Mình thì cột bên đã có chấm riêng.
+            if size >= 30, user.id != model?.session?.me.id, model?.profiles[user.id]?.online == true {
+                Circle().fill(.green)
+                    .frame(width: size * 0.28, height: size * 0.28)
+                    .overlay(Circle().stroke(.white, lineWidth: 1.5))
+            }
+        }
+    }
+
+    @ViewBuilder private var picture: some View {
         if let image = model?.avatars[user.id] {
             Image(nsImage: image).resizable().scaledToFill()
                 .frame(width: size, height: size)

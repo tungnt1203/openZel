@@ -235,6 +235,13 @@ async fn serve(app: App, session: Session, mut socket: WebSocket) {
         }
     }
     app.hub.disconnect(session.user_id, id);
+    if let Err(e) = sqlx::query("UPDATE users SET last_seen = now() WHERE id = $1")
+        .bind(session.user_id)
+        .execute(&app.db)
+        .await
+    {
+        eprintln!("database: {e}");
+    }
 }
 
 pub(crate) enum Failure {

@@ -207,6 +207,12 @@ pub struct Profile {
     pub bio: String,
     /// Phiên bản ảnh đại diện; `None` là chưa có.
     pub avatar: Option<Uuid>,
+    pub cover: Option<Uuid>,
+    /// `online`, `last_seen` chỉ có với bạn bè đang cho xem.
+    pub online: bool,
+    pub last_seen: Option<String>,
+    /// Cài đặt của chính mình; `None` với người khác.
+    pub show_online: Option<bool>,
     pub gender: Option<String>,
     pub birthday: Option<String>,
 }
@@ -218,6 +224,17 @@ pub struct ProfileUpdate {
     pub bio: String,
     pub gender: Option<String>,
     pub birthday: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct PasswordChange {
+    pub old_password: String,
+    pub new_password: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Privacy {
+    pub show_online: bool,
 }
 
 #[derive(Serialize, Deserialize)]

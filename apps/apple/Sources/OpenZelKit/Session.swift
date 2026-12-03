@@ -326,6 +326,29 @@ public final class Session: @unchecked Sendable {
         return try await api.raw("GET", "/v1/users/\(userId)/avatar")
     }
 
+    /// `nil` là xoá ảnh bìa.
+    public func setCover(_ contents: Data?) async throws {
+        if let contents {
+            _ = try await api.raw("PUT", "/v1/profile/cover", body: try Files.cover(contents))
+        } else {
+            _ = try await api.request("DELETE", "/v1/profile/cover")
+        }
+    }
+
+    public func cover(_ userId: String) async throws -> Data {
+        guard UUID(uuidString: userId) != nil else { throw APIError("not_found") }
+        return try await api.raw("GET", "/v1/users/\(userId)/cover")
+    }
+
+    public func setShowOnline(_ on: Bool) async throws {
+        _ = try await api.request("PUT", "/v1/privacy", body: ["show_online": on])
+    }
+
+    /// Các thiết bị khác bị đăng xuất.
+    public func changePassword(old: String, new: String) async throws {
+        _ = try await api.request("PUT", "/v1/password", body: ["old_password": old, "new_password": new])
+    }
+
     // MARK: - Nhóm
 
     /// Tạo nhóm rồi lập nhóm mã hoá ngay. Chỉ thêm được bạn bè.

@@ -13,6 +13,102 @@ private let birthdayFormat: DateFormatter = {
     return format
 }()
 
+/// `nil` khi người đó không phải bạn hoặc đã tắt hiện trạng thái.
+func presence(_ profile: Profile) -> String? {
+    if profile.online { return "Đang hoạt động" }
+    return profile.lastSeenDate.map { Timeline.lastSeen($0) }
+}
+
+struct CoverImage: View {
+    let image: NSImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(nsImage: image).resizable().scaledToFill()
+            } else {
+                LinearGradient(colors: [.blue, .cyan], startPoint: .leading, endPoint: .trailing)
+            }
+        }
+        .frame(width: 312, height: 117)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// Mã QR của mình để người khác kết bạn.
+struct MyCode: View {
+    let userId: String
+
+    var body: some View {
+        DisclosureGroup("Mã kết bạn của tôi") {
+            VStack {
+                if let image = FriendCode.qrImage(for: userId) {
+                    Image(decorative: image, scale: 2).interpolation(.none).resizable().frame(width: 160, height: 160)
+                }
+                Button("Sao chép mã") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(FriendCode.text(for: userId), forType: .string)
+                }
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+}
+
+struct PasswordForm: View {
+    @Bindable var model: AppModel
+    @State private var old = ""
+    @State private var new = ""
+    @State private var done = false
+
+    var body: some View {
+        DisclosureGroup("Đổi mật khẩu") {
+            SecureField("Mật khẩu hiện tại", text: $old)
+            SecureField("Mật khẩu mới (8 đến 128 ký tự)", text: $new)
+            HStack {
+                if done { Text("Đã đổi. Thiết bị khác đã bị đăng xuất.").font(.caption) }
+                if let error = model.error { Text(error).font(.caption).foregroundStyle(.red) }
+                Spacer()
+                Button("Đổi") {
+                    done = false
+                    model.perform {
+                        try await model.session?.changePassword(old: old, new: new)
+                        (old, new, done) = ("", "", true)
+                    }
+                }
+                .disabled(old.isEmpty || new.count < 8)
+            }
+        }
+    }
+}
+
+struct AddByCode: View {
+    let model: AppModel
+    @State private var code = ""
+    @State private var picking = false
+
+    var body: some View {
+        HStack {
+            TextField("Mã kết bạn", text: $code, prompt: Text("Dán mã rồi Enter"))
+                .labelsHidden()
+                .textFieldStyle(.roundedBorder)
+                .onSubmit {
+                    model.openFriend(code: FriendCode.userId(from: code))
+                    code = ""
+                }
+            Button { picking = true } label: { Image(systemName: "qrcode") }
+                .help("Chọn ảnh mã QR")
+        }
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.image]) { result in
+            guard case .success(let url) = result else { return }
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            model.openFriend(code: (try? Data(contentsOf: url)).flatMap(FriendCode.userId(inImage:)))
+        }
+    }
+}
+
 struct EditProfileSheet: View {
     @Bindable var model: AppModel
     @Environment(\.dismiss) private var dismiss
@@ -22,12 +118,23 @@ struct EditProfileSheet: View {
     @State private var hasBirthday = false
     @State private var birthday = Date()
     @State private var pickingPhoto = false
+    @State private var pickingCover = false
     /// Chỉ cho lưu khi đã tải được hồ sơ, để không ghi đè bằng ô trống.
     @State private var loaded = false
 
     var body: some View {
         Form {
             if let me = model.session?.me {
+                CoverImage(image: model.covers[me.id])
+                HStack {
+                    Button("Đổi ảnh bìa…") { pickingCover = true }
+                    if model.covers[me.id] != nil {
+                        Button("Xoá ảnh bìa", role: .destructive) { model.setCover(nil) }
+                    }
+                }
+                .fileImporter(isPresented: $pickingCover, allowedContentTypes: [.image]) { result in
+                    if case .success(let url) = result { model.setCover(url) }
+                }
                 HStack {
                     Avatar(user: me, size: 72)
                     Button("Đổi ảnh…") { pickingPhoto = true }
@@ -48,6 +155,7 @@ struct EditProfileSheet: View {
             }
             Text("Hồ sơ không được mã hoá đầu cuối. Giới tính và ngày sinh chỉ bạn bè thấy.")
                 .font(.caption).foregroundStyle(.secondary)
+            if let me = model.session?.me { MyCode(userId: me.id) }
             if let error = model.error { Text(error).foregroundStyle(.red) }
             HStack {
                 Spacer()
@@ -56,7 +164,7 @@ struct EditProfileSheet: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 420, height: 500)
+        .frame(width: 420, height: 640)
         .fileImporter(isPresented: $pickingPhoto, allowedContentTypes: [.image]) { result in
             if case .success(let url) = result { model.setAvatar(url) }
         }
@@ -73,6 +181,7 @@ struct EditProfileSheet: View {
                     birthday = date
                 }
                 loaded = true
+                try await model.loadCover(me.id)
             }
         }
     }
@@ -96,8 +205,12 @@ struct ProfileSheet: View {
     var body: some View {
         let profile = model.profiles[user.id]
         VStack(spacing: 12) {
-            Avatar(user: user, size: 96)
+            CoverImage(image: model.covers[user.id])
+            Avatar(user: user, size: 96).padding(.top, -60)
             Text(profile?.display_name ?? user.display_name).font(.title2.bold())
+            if let profile, let status = presence(profile) {
+                Text(status).font(.caption).foregroundStyle(profile.online ? .green : .secondary)
+            }
             if let bio = profile?.bio, !bio.isEmpty {
                 Text(bio).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
@@ -110,6 +223,12 @@ struct ProfileSheet: View {
             Button("Đóng") { dismiss() }.keyboardShortcut(.cancelAction)
         }
         .padding(24)
-        .frame(width: 320)
+        .frame(width: 360)
+        .task {
+            model.perform {
+                try await model.loadProfiles()
+                try await model.loadCover(user.id)
+            }
+        }
     }
 }

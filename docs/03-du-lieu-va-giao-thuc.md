@@ -80,6 +80,10 @@ Mã lỗi khác: `no_group` (chưa có welcome), `pending_limit` (đã gửi 5 t
 | PUT, DELETE /profile/avatar | đặt (JPEG, tối đa 256 KB, 20 lần mỗi giờ) hoặc xoá ảnh |
 | GET /users/{user_id}/avatar | tải ảnh |
 
+- `PUT, DELETE /profile/cover` và `GET /users/{user_id}/cover`: ảnh bìa 960×360, tối đa 512 KB
+- `PUT /privacy` `{show_online}`: bạn bè có thấy `online`, `last_seen` không. `online` nghĩa là đang có kết nối WebSocket; `last_seen` là lúc ngắt kết nối gần nhất
+- `PUT /password` `{old_password, new_password}`: sai mật khẩu cũ trả `wrong_password`; đổi xong huỷ mọi phiên khác
+- Mã kết bạn là chuỗi `openzel:user:<id>`, hiện dạng QR. Ai có mã thì mở được người đó, không đổi được
 - Ai biết id người dùng thì xem được tên, giới thiệu, ảnh; giới tính và ngày sinh chỉ bạn bè
 - Hai người chặn nhau chỉ còn thấy tên
 - App cắt ảnh vuông 256 điểm và ghi lại để bỏ thông tin kèm theo. Server chỉ kiểm tra đầu file JPEG

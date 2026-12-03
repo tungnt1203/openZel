@@ -43,25 +43,29 @@ enum Files {
         return data
     }
 
-    static let avatarSize = 256
+    static func avatar(_ data: Data) throws -> Data { try picture(data, width: 256, height: 256) }
+    static func cover(_ data: Data) throws -> Data { try picture(data, width: 960, height: 360) }
 
-    /// Cắt vuông ở giữa, thu về 256 điểm, nền trắng, ghi lại thành JPEG.
-    static func avatar(_ data: Data) throws -> Data {
+    /// Cắt giữa theo tỉ lệ, thu về đúng cỡ, nền trắng, ghi lại thành JPEG.
+    private static func picture(_ data: Data, width: Int, height: Int) throws -> Data {
         let bad = APIError("invalid_avatar")
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 1024,
+            kCGImageSourceThumbnailMaxPixelSize: 2048,
         ]
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
         else { throw bad }
-        let side = min(image.width, image.height)
-        let crop = CGRect(x: (image.width - side) / 2, y: (image.height - side) / 2, width: side, height: side)
-        let target = CGRect(x: 0, y: 0, width: avatarSize, height: avatarSize)
+        let scale = min(Double(image.width) / Double(width), Double(image.height) / Double(height))
+        let size = CGSize(width: Double(width) * scale, height: Double(height) * scale)
+        let crop = CGRect(
+            x: (Double(image.width) - size.width) / 2, y: (Double(image.height) - size.height) / 2,
+            width: size.width, height: size.height)
+        let target = CGRect(x: 0, y: 0, width: width, height: height)
         guard let square = image.cropping(to: crop),
               let context = CGContext(
-                data: nil, width: avatarSize, height: avatarSize, bitsPerComponent: 8, bytesPerRow: 0,
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
         else { throw bad }
         context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))

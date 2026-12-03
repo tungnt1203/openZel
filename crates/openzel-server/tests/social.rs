@@ -159,3 +159,24 @@ async fn profile_visibility_and_validation() {
     let p = see().await;
     assert_eq!((p["bio"].as_str(), p["birthday"].is_null()), (Some(""), true));
 }
+
+#[tokio::test]
+async fn password_change_signs_out_other_sessions() {
+    let (app, _) = app().await;
+    let phone = new_phone();
+    register(&app, &phone).await;
+    let token = |v: Value| v["token"].as_str().unwrap().to_string();
+    let first = token(login(&app, &phone, "mat-khau-tot").await.1);
+    let second = token(login(&app, &phone, "mat-khau-tot").await.1);
+    let change = |old: &str, new: &str| json!({"old_password": old, "new_password": new});
+    let r = call(&app, "PUT", "/v1/password", Some(&first), change("sai-mat-khau", "mat-khau-moi")).await;
+    assert_eq!((r.0, r.1["code"].as_str()), (403, Some("wrong_password")));
+    let r = call(&app, "PUT", "/v1/password", Some(&first), change("mat-khau-tot", "ngan")).await;
+    assert_eq!(r.0, 400);
+    let r = call(&app, "PUT", "/v1/password", Some(&first), change("mat-khau-tot", "mat-khau-moi")).await;
+    assert_eq!(r.0, 204, "{}", r.1);
+    assert_eq!(call(&app, "GET", "/v1/friends", Some(&first), json!(null)).await.0, 200);
+    assert_eq!(call(&app, "GET", "/v1/friends", Some(&second), json!(null)).await.0, 401);
+    assert_eq!(login(&app, &phone, "mat-khau-tot").await.0, 401);
+    assert_eq!(login(&app, &phone, "mat-khau-moi").await.0, 200);
+}
