@@ -1,0 +1,3 @@
+[workspace]
+members = ["crates/openzel-core", "crates/openzel-protocol", "crates/openzel-server"]
+resolver = "2"

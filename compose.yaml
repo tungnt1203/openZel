@@ -1,0 +1,18 @@
+# Chỉ dùng để phát triển. Mật khẩu này không dùng cho server thật.
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: openzel
+      POSTGRES_PASSWORD: openzel-dev
+      POSTGRES_DB: openzel
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U openzel"]
+      interval: 2s
+      retries: 30
+volumes:
+  db:

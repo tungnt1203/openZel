@@ -1,0 +1,68 @@
+# openZel: Dữ liệu và giao thức
+
+Trạng thái: đề xuất.
+
+## Bảng
+| Bảng | Cột chính | Ràng buộc |
+|---|---|---|
+| users | id, phone, display_name, password_hash, created_at | phone duy nhất, dạng E.164 |
+| sessions | token_hash, user_id, expires_at | chỉ lưu bản băm của token |
+| friendships | user_low, user_high, requested_by, status | khoá chính (user_low, user_high), user_low < user_high |
+| conversations | id, user_low, user_high, last_seq, group_info, low_accepted, high_accepted | cặp người dùng duy nhất |
+| blocks | blocker_id, blocked_id, created_at | khoá chính (blocker_id, blocked_id) |
+| messages | conversation_id, seq, sender_id, client_msg_id, kind, epoch, ciphertext, created_at | khoá chính (conversation_id, seq); duy nhất (sender_id, client_msg_id) |
+| devices | id, user_id, signature_public_key, revoked_at | một thiết bị chưa thu hồi cho mỗi user |
+| key_packages | id, device_id, data, claimed_at, last_resort | mỗi gói dùng một lần, trừ gói dự phòng |
+
+`kind` là `welcome`, `commit` hoặc `application`. `sessions` gắn thêm `device_id`.
+
+`seq` tăng dần theo từng hội thoại, cấp bằng cách cập nhật `last_seq` trong cùng transaction với việc lưu tin. Thứ tự dựa vào `seq`, không dựa vào đồng hồ.
+
+Từ chối lời mời thì xoá dòng friendships.
+
+`low_accepted`, `high_accepted` cho biết mỗi bên đã chấp nhận cuộc chat chưa. Bên chưa chấp nhận thấy nó ở "Tin nhắn chờ". Gửi tin hoặc bấm chấp nhận thì cờ của mình bật. Kết bạn bật cả hai, huỷ kết bạn tắt cả hai.
+
+## HTTP (`/v1`)
+| Method, đường dẫn | Việc |
+|---|---|
+| POST /register | tạo tài khoản (OTP thêm sau) |
+| POST /login | lấy token |
+| POST /logout | huỷ token |
+| GET /users?phone= | tìm người dùng theo số, giới hạn tần suất |
+| PUT /devices/current | đăng ký khoá công khai của thiết bị |
+| POST /key-packages | tải lên một lô KeyPackage |
+| POST /users/{user_id}/key-packages/claim | lấy một KeyPackage, từ chối nếu bị chặn, giới hạn tần suất |
+| GET /friends | bạn bè và lời mời |
+| POST /friends/{user_id} | mời, hoặc chấp nhận lời mời đang chờ |
+| DELETE /friends/{user_id} | từ chối, huỷ kết bạn |
+| GET /conversations | danh sách kèm last_seq và trạng thái chờ |
+| POST /conversations/{id}/accept | chấp nhận tin nhắn chờ |
+| GET /blocks | danh sách đã chặn |
+| PUT /blocks/{user_id} | chặn |
+| DELETE /blocks/{user_id} | bỏ chặn |
+| GET /conversations/{id}/group-info | GroupInfo mới nhất, chỉ cho thành viên hội thoại |
+| GET /conversations/{id}/messages?after=&before=&limit= | lịch sử, limit tối đa 100 |
+
+## WebSocket (`/v1/ws`)
+Xác thực bằng header `Authorization`, không đưa token lên URL.
+
+```json
+{"type":"send","to":"<user_id>","client_msg_id":"<uuid>","kind":"application","epoch":1,"ciphertext":"<base64>"}
+{"type":"ack","client_msg_id":"<uuid>","conversation_id":"<id>","seq":42}
+{"type":"message","conversation_id":"<id>","seq":42,"sender_id":"<id>","client_msg_id":"<uuid>","kind":"application","epoch":1,"ciphertext":"<base64>","created_at":"<RFC 3339>"}
+{"type":"error","client_msg_id":"<uuid>","code":"cannot_send"}
+```
+
+Tin `send` có `kind` là `welcome` hoặc `commit` kèm thêm `group_info` (base64).
+
+Mã lỗi `cannot_send`: không được phép gửi, ví dụ bị chặn. Không nói rõ lý do.
+
+Mã lỗi `group_exists`: hội thoại đã có nhóm, xem 04-ma-hoa-dau-cuoi.md.
+
+Mã lỗi `stale_epoch`: client đồng bộ rồi mã hoá lại với `client_msg_id` mới.
+
+## Đồng bộ lại
+Mở WebSocket trước và giữ tạm tin đến, sau đó gọi GET /conversations, tải phần thiếu bằng `after`, rồi gộp và loại trùng theo (conversation_id, seq).
+
+## Giới hạn
+Văn bản tối đa 4000 ký tự (app kiểm tra), server giới hạn bản mã 32 KB. Giới hạn tần suất cho đăng nhập, đăng ký, gửi tin và lấy KeyPackage. Giới hạn riêng cho việc nhắn người lạ (số cụ thể chưa chốt).

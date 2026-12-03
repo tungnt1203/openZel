@@ -1,0 +1,248 @@
+mod limit;
+mod phone;
+
+use std::{net::SocketAddr, sync::Arc, time::Duration};
+
+use argon2::{
+    password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    Argon2,
+};
+use axum::{
+    extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Query, State},
+    http::{header::AUTHORIZATION, request::Parts, Extensions, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use openzel_protocol::{ErrorResponse, LoginRequest, LoginResponse, RegisterRequest, User};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use limit::Limiter;
+
+#[derive(Clone)]
+struct App {
+    db: PgPool,
+    login_failures: Arc<Limiter>,
+    registrations: Arc<Limiter>,
+    searches: Arc<Limiter>,
+    /// Dùng khi số không tồn tại, để thời gian trả lời không lộ điều đó.
+    dummy_hash: Arc<str>,
+}
+
+pub async fn migrate(db: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
+    sqlx::migrate!().run(db).await
+}
+
+pub fn router(db: PgPool) -> Router {
+    let app = App {
+        db,
+        login_failures: Arc::new(Limiter::new(5, Duration::from_secs(15 * 60))),
+        registrations: Arc::new(Limiter::new(10, Duration::from_secs(60 * 60))),
+        searches: Arc::new(Limiter::new(30, Duration::from_secs(60 * 60))),
+        dummy_hash: hash_blocking("khong-phai-mat-khau-that").expect("argon2").into(),
+    };
+    Router::new()
+        .route("/v1/register", post(register))
+        .route("/v1/login", post(login))
+        .route("/v1/logout", post(logout))
+        .route("/v1/users", get(find_user))
+        .layer(DefaultBodyLimit::max(8 * 1024))
+        .with_state(app)
+}
+
+struct ApiError(StatusCode, &'static str);
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(ErrorResponse { code: self.1.into() })).into_response()
+    }
+}
+
+impl From<sqlx::Error> for ApiError {
+    fn from(e: sqlx::Error) -> Self {
+        eprintln!("database: {e}");
+        INTERNAL
+    }
+}
+
+const INTERNAL: ApiError = ApiError(StatusCode::INTERNAL_SERVER_ERROR, "internal");
+const TOO_MANY: ApiError = ApiError(StatusCode::TOO_MANY_REQUESTS, "too_many_requests");
+const BAD_LOGIN: ApiError = ApiError(StatusCode::UNAUTHORIZED, "bad_credentials");
+const UNAUTHORIZED: ApiError = ApiError(StatusCode::UNAUTHORIZED, "unauthorized");
+
+fn invalid(code: &'static str) -> ApiError {
+    ApiError(StatusCode::BAD_REQUEST, code)
+}
+
+fn client_ip(extensions: &Extensions) -> String {
+    extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map_or_else(|| "unknown".into(), |c| c.0.ip().to_string())
+}
+
+fn valid_password(password: &str) -> bool {
+    (8..=128).contains(&password.chars().count())
+}
+
+fn hash_blocking(password: &str) -> Option<String> {
+    let salt = SaltString::generate(&mut OsRng);
+    let hash = Argon2::default().hash_password(password.as_bytes(), &salt).ok()?;
+    Some(hash.to_string())
+}
+
+async fn hash_password(password: String) -> Result<String, ApiError> {
+    tokio::task::spawn_blocking(move || hash_blocking(&password))
+        .await
+        .ok()
+        .flatten()
+        .ok_or(INTERNAL)
+}
+
+async fn verify_password(password: String, hash: String) -> Result<bool, ApiError> {
+    tokio::task::spawn_blocking(move || {
+        PasswordHash::new(&hash)
+            .is_ok_and(|h| Argon2::default().verify_password(password.as_bytes(), &h).is_ok())
+    })
+    .await
+    .map_err(|_| INTERNAL)
+}
+
+async fn register(
+    State(app): State<App>,
+    extensions: Extensions,
+    Json(req): Json<RegisterRequest>,
+) -> Result<(StatusCode, Json<User>), ApiError> {
+    if !app.registrations.take(&client_ip(&extensions)) {
+        return Err(TOO_MANY);
+    }
+    let phone = phone::normalize(&req.phone).ok_or(invalid("invalid_phone"))?;
+    if !valid_password(&req.password) {
+        return Err(invalid("invalid_password"));
+    }
+    let display_name = req.display_name.trim().to_string();
+    if !(1..=50).contains(&display_name.chars().count()) || display_name.chars().any(char::is_control) {
+        return Err(invalid("invalid_display_name"));
+    }
+    let hash = hash_password(req.password).await?;
+    let id = Uuid::new_v4();
+    let inserted = sqlx::query(
+        "INSERT INTO users (id, phone, display_name, password_hash) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (phone) DO NOTHING",
+    )
+    .bind(id)
+    .bind(phone)
+    .bind(&display_name)
+    .bind(hash)
+    .execute(&app.db)
+    .await?;
+    if inserted.rows_affected() == 0 {
+        return Err(ApiError(StatusCode::CONFLICT, "phone_taken"));
+    }
+    Ok((StatusCode::CREATED, Json(User { id, display_name })))
+}
+
+async fn login(
+    State(app): State<App>,
+    extensions: Extensions,
+    Json(req): Json<LoginRequest>,
+) -> Result<Json<LoginResponse>, ApiError> {
+    let ip = client_ip(&extensions);
+    if !app.login_failures.take(&ip) {
+        return Err(TOO_MANY);
+    }
+    if !valid_password(&req.password) {
+        return Err(BAD_LOGIN);
+    }
+    let found: Option<(Uuid, String, String)> = match phone::normalize(&req.phone) {
+        Some(phone) => {
+            sqlx::query_as("SELECT id, display_name, password_hash FROM users WHERE phone = $1")
+                .bind(phone)
+                .fetch_optional(&app.db)
+                .await?
+        }
+        None => None,
+    };
+    let hash = found.as_ref().map_or_else(|| app.dummy_hash.to_string(), |f| f.2.clone());
+    let matches = verify_password(req.password, hash).await?;
+    let (id, display_name, _) = found.filter(|_| matches).ok_or(BAD_LOGIN)?;
+    app.login_failures.refund(&ip);
+
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|_| INTERNAL)?;
+    let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    sqlx::query(
+        "INSERT INTO sessions (token_hash, user_id, expires_at)
+         VALUES ($1, $2, now() + interval '30 days')",
+    )
+    .bind(token_hash(&token))
+    .bind(id)
+    .execute(&app.db)
+    .await?;
+    Ok(Json(LoginResponse { token, user: User { id, display_name } }))
+}
+
+fn token_hash(token: &str) -> Vec<u8> {
+    Sha256::digest(token.as_bytes()).to_vec()
+}
+
+/// Phiên đã xác thực. Mỗi lần dùng được gia hạn thêm 30 ngày.
+struct Session {
+    user_id: Uuid,
+    token_hash: Vec<u8>,
+}
+
+impl FromRequestParts<App> for Session {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, ApiError> {
+        let token = parts
+            .headers
+            .get(AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .ok_or(UNAUTHORIZED)?;
+        let token_hash = token_hash(token);
+        let user_id: Option<Uuid> = sqlx::query_scalar(
+            "UPDATE sessions SET expires_at = now() + interval '30 days'
+             WHERE token_hash = $1 AND expires_at > now() RETURNING user_id",
+        )
+        .bind(&token_hash)
+        .fetch_optional(&app.db)
+        .await?;
+        Ok(Session { user_id: user_id.ok_or(UNAUTHORIZED)?, token_hash })
+    }
+}
+
+async fn logout(State(app): State<App>, session: Session) -> Result<StatusCode, ApiError> {
+    sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
+        .bind(session.token_hash)
+        .execute(&app.db)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct FindUser {
+    phone: String,
+}
+
+async fn find_user(
+    State(app): State<App>,
+    session: Session,
+    Query(query): Query<FindUser>,
+) -> Result<Json<User>, ApiError> {
+    if !app.searches.take(&session.user_id.to_string()) {
+        return Err(TOO_MANY);
+    }
+    let phone = phone::normalize(&query.phone).ok_or(invalid("invalid_phone"))?;
+    let found: Option<(Uuid, String)> =
+        sqlx::query_as("SELECT id, display_name FROM users WHERE phone = $1")
+            .bind(phone)
+            .fetch_optional(&app.db)
+            .await?;
+    let (id, display_name) = found.ok_or(ApiError(StatusCode::NOT_FOUND, "not_found"))?;
+    Ok(Json(User { id, display_name }))
+}
