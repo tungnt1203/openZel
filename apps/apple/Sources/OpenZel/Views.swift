@@ -37,7 +37,10 @@ struct LoginView: View {
 }
 
 struct MainView: View {
+    enum Tab { case messages, contacts }
+
     @Bindable var model: AppModel
+    @State private var tab = Tab.messages
     @State private var phone = ""
     @State private var query = ""
     @State private var showingDevices = false
@@ -49,51 +52,121 @@ struct MainView: View {
         }
     }
 
+    private func matching(_ users: [User]) -> [User] {
+        query.isEmpty ? users : users.filter { Chat.contains($0.display_name, query) }
+    }
+
     var body: some View {
-        NavigationSplitView {
-            List(selection: $model.selected) {
-                Button { creatingGroup = true } label: { Label("Tạo nhóm", systemImage: "person.3") }
-                    .buttonStyle(.plain)
-                Section("Tìm theo số điện thoại") {
-                    TextField("Số điện thoại", text: $phone, prompt: Text("Nhập số rồi Enter"))
-                        .labelsHidden()
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit {
-                            model.perform { model.selected = try await model.session?.find(phone: phone) }
-                        }
+        HStack(spacing: 0) {
+            rail
+            NavigationSplitView {
+                List(selection: $model.selected) {
+                    if tab == .messages { messages } else { contacts }
                 }
-                chatSection("Tin nhắn", found.filter { !$0.pending })
-                chatSection("Tin nhắn chờ", found.filter(\.pending))
-                userSection("Lời mời kết bạn", model.friends.incoming)
-                userSection("Bạn bè", model.friends.friends)
-                userSection("Đã mời", model.friends.outgoing)
-                userSection("Đã chặn", model.blocked)
-            }
-            .searchable(text: $query, placement: .sidebar, prompt: "Tìm trong tin nhắn")
-            .navigationSplitViewColumnWidth(min: 220, ideal: 260)
-            .safeAreaInset(edge: .bottom) {
-                VStack(alignment: .leading) {
-                    if let error = model.error { Text(error).font(.caption).foregroundStyle(.red) }
-                    HStack {
-                        Circle().fill(model.online ? .green : .gray).frame(width: 8, height: 8)
-                        Text(model.session?.me.display_name ?? "")
-                        Spacer()
-                        Button("Thiết bị") { showingDevices = true }
-                        Button("Đăng xuất") { model.logout() }
+                .searchable(
+                    text: $query, placement: .sidebar,
+                    prompt: tab == .messages ? "Tìm trong tin nhắn" : "Tìm trong danh bạ")
+                .navigationSplitViewColumnWidth(min: 240, ideal: 280)
+                .safeAreaInset(edge: .bottom) {
+                    if let error = model.error {
+                        Text(error).font(.caption).foregroundStyle(.red).padding(8)
                     }
                 }
-                .padding(8)
-            }
-            .sheet(isPresented: $showingDevices) { devicesSheet }
-            .sheet(isPresented: $creatingGroup) { NewGroupSheet(model: model) }
-        } detail: {
-            if let peer = model.selected {
-                // Tên nhóm đổi được: lấy bản mới nhất.
-                ChatView(model: model, peer: model.chats.first { $0.id == peer.id }?.peer ?? peer).id(peer.id)
-            } else {
-                Text("Chọn một người để nhắn tin").foregroundStyle(.secondary)
+            } detail: {
+                if let peer = model.selected {
+                    // Tên nhóm đổi được: lấy bản mới nhất.
+                    ChatView(model: model, peer: model.chats.first { $0.id == peer.id }?.peer ?? peer).id(peer.id)
+                } else {
+                    Text("Chọn một người để nhắn tin").foregroundStyle(.secondary)
+                }
             }
         }
+        .sheet(isPresented: $showingDevices) { devicesSheet }
+        .sheet(isPresented: $creatingGroup) { NewGroupSheet(model: model) }
+    }
+
+    /// Cột biểu tượng bên trái.
+    private var rail: some View {
+        VStack(spacing: 8) {
+            if let me = model.session?.me {
+                Avatar(user: me, size: 38)
+                    .overlay(alignment: .bottomTrailing) {
+                        Circle().fill(model.online ? .green : .gray).frame(width: 10, height: 10)
+                    }
+                    .help(model.online ? "\(me.display_name): đang kết nối" : "\(me.display_name): mất kết nối")
+                    .padding(.bottom, 12)
+            }
+            railButton(
+                "message.fill", "Tin nhắn", selected: tab == .messages,
+                badge: model.chats.filter { $0.muted != true }.reduce(0) { $0 + ($1.unread ?? 0) }
+            ) { tab = .messages }
+            railButton(
+                "person.crop.rectangle.stack.fill", "Danh bạ", selected: tab == .contacts,
+                badge: model.friends.incoming.count
+            ) { tab = .contacts }
+            Spacer()
+            railButton("gearshape.fill", "Thiết bị và quyền riêng tư") { showingDevices = true }
+            railButton("rectangle.portrait.and.arrow.right", "Đăng xuất") { model.logout() }
+        }
+        .padding(.vertical, 12)
+        .frame(width: 60)
+        .background(Color(red: 0, green: 0.4, blue: 0.9))
+    }
+
+    private func railButton(
+        _ icon: String, _ title: String, selected: Bool = false, badge: Int = 0, action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            query = ""
+            action()
+        } label: {
+            Image(systemName: icon)
+                .font(.title2)
+                .foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+                .background(selected ? Color.black.opacity(0.25) : .clear, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(alignment: .topTrailing) {
+                    if badge > 0 {
+                        Text(badge > 99 ? "99+" : "\(badge)")
+                            .font(.caption2.bold()).foregroundStyle(.white)
+                            .padding(.horizontal, 4)
+                            .background(.red, in: Capsule())
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(title)
+        .accessibilityLabel(title)
+    }
+
+    @ViewBuilder private var messages: some View {
+        chatSection("Tin nhắn", found.filter { !$0.pending })
+        chatSection("Tin nhắn chờ", found.filter(\.pending))
+        if found.isEmpty {
+            Text(query.isEmpty ? "Chưa có hội thoại. Mở Danh bạ để bắt đầu." : "Không tìm thấy")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var contacts: some View {
+        Section("Thêm bạn theo số điện thoại") {
+            TextField("Số điện thoại", text: $phone, prompt: Text("Nhập số rồi Enter"))
+                .labelsHidden()
+                .textFieldStyle(.roundedBorder)
+                .onSubmit {
+                    model.perform { model.selected = try await model.session?.find(phone: phone) }
+                }
+        }
+        userSection("Lời mời kết bạn", matching(model.friends.incoming))
+        userSection("Bạn bè (\(model.friends.friends.count))", matching(model.friends.friends))
+        Section("Nhóm") {
+            Button { creatingGroup = true } label: { Label("Tạo nhóm", systemImage: "person.3") }
+                .buttonStyle(.plain)
+            ForEach(matching(model.chats.filter { $0.isGroup && $0.left != true }.map(\.peer))) { userButton($0) }
+        }
+        userSection("Đã mời", matching(model.friends.outgoing))
+        userSection("Đã chặn", matching(model.blocked))
     }
 
     private var devicesSheet: some View {
@@ -126,52 +199,78 @@ struct MainView: View {
         if !chats.isEmpty {
             Section(title) {
                 ForEach(chats) { chat in
-                    HStack {
-                        Avatar(user: chat.peer, size: 34)
-                        VStack(alignment: .leading) {
-                            Text(chat.peer.display_name).bold(chat.unread != nil)
-                            // Khi đang tìm thì hiện tin khớp mới nhất.
-                            Text((query.isEmpty ? chat.lastMessage : chat.matches(query).last)?.text ?? "Chưa có tin nhắn")
-                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    chatRow(chat)
+                        .tag(chat.peer)
+                        .contextMenu {
+                            Button(chat.pinned == true ? "Bỏ ghim" : "Ghim hội thoại") {
+                                model.perform { try await model.session?.setPinned(chat.pinned != true, peerId: chat.id) }
+                            }
+                            Button(chat.muted == true ? "Bật thông báo" : "Tắt thông báo") {
+                                model.perform { try await model.session?.setMuted(chat.muted != true, peerId: chat.id) }
+                            }
                         }
-                        Spacer()
-                        if chat.muted == true { Image(systemName: "bell.slash").foregroundStyle(.secondary) }
-                        if chat.pinned == true { Image(systemName: "pin.fill").foregroundStyle(.secondary) }
-                        if let unread = chat.unread {
-                            Text("\(unread)")
-                                .font(.caption2.bold())
-                                .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(chat.muted == true ? Color.gray : Color.red, in: Capsule())
-                                .foregroundStyle(.white)
-                        }
-                    }
-                    .tag(chat.peer)
-                    .contextMenu {
-                        Button(chat.pinned == true ? "Bỏ ghim" : "Ghim hội thoại") {
-                            model.perform { try await model.session?.setPinned(chat.pinned != true, peerId: chat.id) }
-                        }
-                        Button(chat.muted == true ? "Bật thông báo" : "Tắt thông báo") {
-                            model.perform { try await model.session?.setMuted(chat.muted != true, peerId: chat.id) }
-                        }
-                    }
                 }
             }
         }
     }
 
+    private func chatRow(_ chat: Chat) -> some View {
+        // Khi đang tìm thì hiện tin khớp mới nhất.
+        let line = query.isEmpty ? chat.lastMessage : chat.matches(query).last
+        return HStack(spacing: 10) {
+            Avatar(user: chat.peer, size: 40)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack {
+                    Text(chat.peer.display_name).bold(chat.unread != nil).lineLimit(1)
+                    Spacer()
+                    if let date = line?.date {
+                        Text(Timeline.listLabel(date)).font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                HStack(spacing: 4) {
+                    Text(preview(line, in: chat))
+                        .font(.caption).foregroundStyle(chat.unread == nil ? .secondary : .primary).lineLimit(1)
+                    Spacer()
+                    if chat.muted == true { Image(systemName: "bell.slash").foregroundStyle(.secondary) }
+                    if chat.pinned == true { Image(systemName: "pin.fill").foregroundStyle(.secondary) }
+                    if let unread = chat.unread {
+                        Text("\(unread)")
+                            .font(.caption2.bold())
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(chat.muted == true ? Color.gray : Color.red, in: Capsule())
+                            .foregroundStyle(.white)
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 3)
+    }
+
+    private func preview(_ line: ChatLine?, in chat: Chat) -> String {
+        guard let line else { return "Chưa có tin nhắn" }
+        let text = line.file.map { $0.isImage ? "[Hình ảnh]" : "[File] \($0.name)" } ?? line.text
+        if line.kind == .mine { return "Bạn: \(text)" }
+        guard let sender = line.sender, let name = chat.name(of: sender) else { return text }
+        return "\(name): \(text)"
+    }
+
+    private func userButton(_ user: User) -> some View {
+        // Không gắn tag trùng với mục chat: mỗi dòng tự chọn bằng nút.
+        Button { model.selected = user } label: {
+            HStack {
+                Avatar(user: user, size: 30)
+                Text(user.display_name)
+                Spacer()
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
     @ViewBuilder private func userSection(_ title: String, _ users: [User]) -> some View {
         if !users.isEmpty {
-            // Không gắn tag trùng với mục chat: mỗi dòng tự chọn bằng nút.
             Section(title) {
-                ForEach(users) { user in
-                    Button { model.selected = user } label: {
-                        HStack {
-                            Avatar(user: user, size: 24)
-                            Text(user.display_name)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                }
+                ForEach(users) { userButton($0) }
             }
         }
     }
@@ -219,11 +318,26 @@ struct ChatView: View {
                 .background(Color.orange.opacity(0.25))
             }
             ScrollView {
-                LazyVStack(spacing: 6) {
+                LazyVStack(spacing: 2) {
                     if (chat?.lines.count ?? 0) > shown {
                         Button("Xem tin cũ hơn") { shown += 50 }.buttonStyle(.link)
                     }
-                    ForEach(Array((chat?.lines ?? []).suffix(shown))) { line in bubble(line) }
+                    let lines = Array((chat?.lines ?? []).suffix(shown))
+                    ForEach(Array(lines.enumerated()), id: \.element.self) { index, line in
+                        let previous = index > 0 ? lines[index - 1] : nil
+                        // Thông báo không có giờ: so với tin có giờ gần nhất.
+                        let newDay = Timeline.startsDay(line, after: lines[..<index].last { $0.date != nil }?.date)
+                        if newDay, let date = line.date {
+                            Text(Timeline.dayLabel(date))
+                                .font(.caption2).foregroundStyle(.secondary)
+                                .padding(.horizontal, 10).padding(.vertical, 3)
+                                .background(.quaternary, in: Capsule())
+                                .padding(.vertical, 8)
+                        }
+                        let first = newDay || !(previous.map { Timeline.sameRun($0, line) } ?? false)
+                        let last = index == lines.count - 1 || !Timeline.sameRun(line, lines[index + 1])
+                        bubble(line, first: first, last: last).padding(.top, first ? 6 : 0)
+                    }
                 }
                 .padding()
             }
@@ -332,11 +446,20 @@ struct ChatView: View {
         }
     }
 
-    private func bubble(_ line: ChatLine) -> some View {
-        HStack {
+    private func bubble(_ line: ChatLine, first: Bool, last: Bool) -> some View {
+        HStack(alignment: .top, spacing: 8) {
             if line.kind != .theirs { Spacer(minLength: 40) }
-            VStack(alignment: .trailing, spacing: 2) {
-                if line.kind == .theirs, let sender = line.sender {
+            // Ảnh đại diện chỉ ở tin đầu cụm; các tin sau chừa chỗ cho thẳng hàng.
+            if line.kind == .theirs {
+                if first {
+                    let name = line.sender.map { chat?.name(of: $0) ?? "?" } ?? peer.display_name
+                    Avatar(user: User(id: line.sender ?? peer.id, display_name: name), size: 30)
+                } else {
+                    Color.clear.frame(width: 30, height: 1)
+                }
+            }
+            VStack(alignment: line.kind == .mine ? .trailing : line.kind == .theirs ? .leading : .center, spacing: 2) {
+                if first, line.kind == .theirs, let sender = line.sender {
                     Text(chat?.name(of: sender) ?? "Thành viên cũ").font(.caption.bold()).foregroundStyle(.secondary)
                 }
                 if line.kind == .notice {
@@ -351,10 +474,8 @@ struct ChatView: View {
                             .background(.quaternary, in: Capsule())
                     }
                 }
-                if let date = line.date, line.kind != .notice {
-                    Text(date, format: Calendar.current.isDateInToday(date)
-                        ? .dateTime.hour().minute()
-                        : .dateTime.day().month().hour().minute())
+                if last, let date = line.date, line.kind != .notice {
+                    Text(Timeline.time(date))
                         .font(.caption2).foregroundStyle(.secondary)
                 }
                 // Chỉ ghi ở tin mới nhất đã được xem.
