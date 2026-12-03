@@ -14,6 +14,11 @@ struct LoginView: View {
             SecureField("Mật khẩu", text: $password)
             if registering { TextField("Tên hiển thị", text: $name) }
             if let error = model.error { Text(error).foregroundStyle(.red) }
+            if model.atDeviceLimit {
+                Button("Gỡ thiết bị cũ nhất và đăng nhập") {
+                    model.login(phone: phone, password: password, name: nil, replaceOldest: true)
+                }
+            }
             HStack {
                 Button(registering ? "Đã có tài khoản" : "Tạo tài khoản") { registering.toggle() }
                     .buttonStyle(.link)
@@ -34,6 +39,7 @@ struct MainView: View {
     @Bindable var model: AppModel
     @State private var phone = ""
     @State private var query = ""
+    @State private var showingDevices = false
 
     private var found: [Chat] {
         query.isEmpty ? model.chats : model.chats.filter {
@@ -65,11 +71,13 @@ struct MainView: View {
                         Circle().fill(model.online ? .green : .gray).frame(width: 8, height: 8)
                         Text(model.session?.me.display_name ?? "")
                         Spacer()
+                        Button("Thiết bị") { showingDevices = true }
                         Button("Đăng xuất") { model.logout() }
                     }
                 }
                 .padding(8)
             }
+            .sheet(isPresented: $showingDevices) { devicesSheet }
         } detail: {
             if let peer = model.selected {
                 ChatView(model: model, peer: peer).id(peer.id)
@@ -77,6 +85,31 @@ struct MainView: View {
                 Text("Chọn một người để nhắn tin").foregroundStyle(.secondary)
             }
         }
+    }
+
+    private var devicesSheet: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Thiết bị đã đăng nhập").font(.headline)
+            ForEach(model.devices) { device in
+                HStack {
+                    Text(device.name.isEmpty ? "Thiết bị không tên" : device.name)
+                    Spacer()
+                    if device.current {
+                        Text("Máy này").foregroundStyle(.secondary)
+                    } else {
+                        Button("Gỡ", role: .destructive) {
+                            model.perform {
+                                try await model.session?.removeDevice(device.id)
+                                try await model.refresh()
+                            }
+                        }
+                    }
+                }
+            }
+            Button("Đóng") { showingDevices = false }.frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .padding(20)
+        .frame(width: 380)
     }
 
     @ViewBuilder private func chatSection(_ title: String, _ chats: [Chat]) -> some View {
@@ -142,7 +175,7 @@ struct ChatView: View {
             }
             if chat?.keyChanged == true {
                 HStack {
-                    Label("Khoá bảo mật đã thay đổi từ lần bạn so khớp", systemImage: "exclamationmark.shield")
+                    Label("Thiết bị hoặc khoá bảo mật đã thay đổi từ lần bạn so khớp", systemImage: "exclamationmark.shield")
                     Spacer()
                     Button("Xem mã an toàn") { showingNumber = true }
                 }

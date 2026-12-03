@@ -68,7 +68,9 @@ pub fn router(db: PgPool) -> Router {
         .route("/v1/blocks", get(social::list_blocks))
         .route("/v1/blocks/{user_id}", put(social::block).delete(social::unblock))
         .layer(DefaultBodyLimit::max(8 * 1024))
+        .route("/v1/devices", get(devices::list))
         .route("/v1/devices/current", put(devices::register))
+        .route("/v1/devices/{id}", axum::routing::delete(devices::remove))
         .route(
             "/v1/key-packages",
             get(devices::count).post(devices::upload).layer(DefaultBodyLimit::max(256 * 1024)),

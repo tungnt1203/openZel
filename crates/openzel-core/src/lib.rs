@@ -172,16 +172,22 @@ impl Device {
         Ok(self.inner.lock().map_err(mls)?.signer.public().to_vec())
     }
 
+    /// `key_packages`: mỗi thiết bị được mời một gói (của người kia và máy khác của mình).
     pub fn create_group(
         &self,
         conversation_id: String,
-        peer_key_package: Vec<u8>,
+        key_packages: Vec<Vec<u8>>,
     ) -> Result<Handshake, CoreError> {
         let inner = self.inner.lock().map_err(mls)?;
-        let peer = KeyPackageIn::tls_deserialize_exact(&peer_key_package)
-            .map_err(mls)?
-            .validate(inner.provider.crypto(), ProtocolVersion::Mls10)
-            .map_err(mls)?;
+        let invited = key_packages
+            .iter()
+            .map(|data| {
+                KeyPackageIn::tls_deserialize_exact(data)
+                    .map_err(mls)?
+                    .validate(inner.provider.crypto(), ProtocolVersion::Mls10)
+                    .map_err(mls)
+            })
+            .collect::<Result<Vec<_>, CoreError>>()?;
         let config = MlsGroupCreateConfig::builder()
             .ciphersuite(SUITE)
             .use_ratchet_tree_extension(true)
@@ -195,7 +201,7 @@ impl Device {
         )
         .map_err(mls)?;
         let (_commit, welcome, _) = group
-            .add_members(&inner.provider, &inner.signer, &[peer])
+            .add_members(&inner.provider, &inner.signer, &invited)
             .map_err(mls)?;
         group.merge_pending_commit(&inner.provider).map_err(mls)?;
         Ok(Handshake {
@@ -224,8 +230,7 @@ impl Device {
         Ok(())
     }
 
-    /// Máy mới vào nhóm cũ bằng external commit. Sau khi server nhận,
-    /// gọi tiếp `remove_old_devices`.
+    /// Thiết bị chưa có trong nhóm tự thêm mình bằng external commit.
     pub fn join_external(&self, group_info: Vec<u8>) -> Result<Handshake, CoreError> {
         let inner = self.inner.lock().map_err(mls)?;
         let info = match parse(&group_info)?.extract() {
@@ -251,26 +256,38 @@ impl Device {
         })
     }
 
-    /// Xoá các lá khác của cùng user. Trả `None` nếu không còn gì để xoá,
-    /// nên gọi lại sau khi app bị tắt giữa chừng vẫn an toàn.
-    ///
-    /// Không gộp được vào external commit: openmls 0.10.0-rc.1 chỉ tự xoá lá
-    /// trùng khoá chữ ký, và thêm Remove thủ công thì tính sai vị trí lá mới.
-    pub fn remove_old_devices(&self, conversation_id: String) -> Result<Option<Handshake>, CoreError> {
+    /// Khoá chữ ký của mọi thiết bị đang ở trong nhóm.
+    pub fn member_keys(&self, conversation_id: String) -> Result<Vec<Vec<u8>>, CoreError> {
+        let inner = self.inner.lock().map_err(mls)?;
+        Ok(inner.group(&conversation_id)?.members().map(|m| m.signature_key).collect())
+    }
+
+    /// `false` nếu thiết bị này đã bị xoá khỏi nhóm.
+    pub fn is_member(&self, conversation_id: String) -> Result<bool, CoreError> {
+        let inner = self.inner.lock().map_err(mls)?;
+        Ok(inner.group(&conversation_id)?.is_active())
+    }
+
+    /// Xoá các thiết bị không còn trong `active_keys` (không bao giờ xoá chính mình).
+    /// Trả `None` nếu không có gì để xoá.
+    pub fn remove_devices(
+        &self,
+        conversation_id: String,
+        active_keys: Vec<Vec<u8>>,
+    ) -> Result<Option<Handshake>, CoreError> {
         let inner = self.inner.lock().map_err(mls)?;
         let mut group = inner.group(&conversation_id)?;
-        let me = inner.credential().credential;
         let own = group.own_leaf_index();
-        let old: Vec<_> = group
+        let stale: Vec<_> = group
             .members()
-            .filter(|m| m.index != own && m.credential == me)
+            .filter(|m| m.index != own && !active_keys.contains(&m.signature_key))
             .map(|m| m.index)
             .collect();
-        if old.is_empty() {
+        if stale.is_empty() {
             return Ok(None);
         }
         let (commit, _, _) = group
-            .remove_members(&inner.provider, &inner.signer, &old)
+            .remove_members(&inner.provider, &inner.signer, &stale)
             .map_err(mls)?;
         group.merge_pending_commit(&inner.provider).map_err(mls)?;
         Ok(Some(Handshake {

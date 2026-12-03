@@ -54,6 +54,23 @@ pub struct FriendResponse {
 #[derive(Serialize, Deserialize)]
 pub struct DeviceRequest {
     pub signature_public_key: String,
+    #[serde(default)]
+    pub name: String,
+    /// Đã đủ số thiết bị thì gỡ máy đăng ký lâu nhất.
+    #[serde(default)]
+    pub replace_oldest: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct DeviceResponse {
+    pub device_id: Uuid,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct DeviceInfo {
+    pub id: Uuid,
+    pub name: String,
+    pub current: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -68,8 +85,8 @@ pub struct KeyPackageCount {
 }
 
 #[derive(Serialize, Deserialize)]
-pub struct KeyPackage {
-    pub data: String,
+pub struct KeyPackages {
+    pub packages: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -79,6 +96,8 @@ pub struct Conversation {
     pub last_seq: i64,
     /// `true`: nằm ở "Tin nhắn chờ" của người gọi.
     pub pending: bool,
+    /// Khoá chữ ký của mọi thiết bị đang hoạt động của hai người.
+    pub device_keys: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -100,6 +119,8 @@ pub struct Message {
     pub conversation_id: Uuid,
     pub seq: i64,
     pub sender_id: Uuid,
+    /// `None` với tin gửi trước khi có nhiều thiết bị.
+    pub sender_device_id: Option<Uuid>,
     pub client_msg_id: Uuid,
     pub kind: MessageKind,
     pub epoch: i64,

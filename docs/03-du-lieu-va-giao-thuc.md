@@ -10,8 +10,8 @@ Trạng thái: đề xuất.
 | friendships | user_low, user_high, requested_by, status | khoá chính (user_low, user_high), user_low < user_high |
 | conversations | id, user_low, user_high, last_seq, epoch, group_info, low_accepted, high_accepted, low_unaccepted_count, high_unaccepted_count | cặp người dùng duy nhất |
 | blocks | blocker_id, blocked_id, created_at | khoá chính (blocker_id, blocked_id) |
-| messages | conversation_id, seq, sender_id, client_msg_id, kind, epoch, ciphertext, created_at | khoá chính (conversation_id, seq); duy nhất (sender_id, client_msg_id) |
-| devices | id, user_id, signature_public_key, revoked_at | một thiết bị chưa thu hồi cho mỗi user |
+| messages | conversation_id, seq, sender_id, client_msg_id, sender_device_id, kind, epoch, ciphertext, created_at | khoá chính (conversation_id, seq); duy nhất (sender_id, client_msg_id) |
+| devices | id, user_id, signature_public_key, name, created_at, revoked_at | tối đa 5 thiết bị đang hoạt động mỗi user |
 | key_packages | id, device_id, data, claimed_at, last_resort | mỗi gói dùng một lần, trừ gói dự phòng |
 
 `kind` là `welcome`, `commit` hoặc `application`. `sessions` gắn thêm `device_id`.
@@ -32,13 +32,15 @@ Chặn thì xoá luôn kết bạn và lời mời giữa hai người. Khi mộ
 | POST /logout | huỷ token |
 | GET /users?phone= | tìm người dùng theo số, giới hạn tần suất |
 | PUT /devices/current | đăng ký khoá công khai của thiết bị |
+| GET /devices | thiết bị đang hoạt động của mình |
+| DELETE /devices/{id} | gỡ một thiết bị của mình |
 | POST /key-packages | tải lên một lô KeyPackage |
 | GET /key-packages | số gói dùng một lần còn lại; app tải thêm khi dưới 5 |
-| POST /users/{user_id}/key-packages/claim | lấy một KeyPackage, từ chối nếu bị chặn, giới hạn tần suất |
+| POST /users/{user_id}/key-packages/claim | lấy mỗi thiết bị một KeyPackage (với chính mình thì trừ máy đang gọi); từ chối nếu bị chặn |
 | GET /friends | bạn bè và lời mời |
 | POST /friends/{user_id} | mời, hoặc chấp nhận lời mời đang chờ |
 | DELETE /friends/{user_id} | từ chối, huỷ kết bạn |
-| GET /conversations | danh sách kèm last_seq và trạng thái chờ |
+| GET /conversations | danh sách kèm last_seq, trạng thái chờ và `device_keys` |
 | POST /conversations/{id}/accept | chấp nhận tin nhắn chờ |
 | GET /blocks | danh sách đã chặn |
 | PUT /blocks/{user_id} | chặn |
@@ -52,7 +54,7 @@ Xác thực bằng header `Authorization`, không đưa token lên URL.
 ```json
 {"type":"send","to":"<user_id>","client_msg_id":"<uuid>","kind":"application","epoch":1,"ciphertext":"<base64>"}
 {"type":"ack","client_msg_id":"<uuid>","conversation_id":"<id>","seq":42}
-{"type":"message","conversation_id":"<id>","seq":42,"sender_id":"<id>","client_msg_id":"<uuid>","kind":"application","epoch":1,"ciphertext":"<base64>","created_at":"<RFC 3339>"}
+{"type":"message","conversation_id":"<id>","seq":42,"sender_id":"<id>","sender_device_id":"<id>","client_msg_id":"<uuid>","kind":"application","epoch":1,"ciphertext":"<base64>","created_at":"<RFC 3339>"}
 {"type":"error","client_msg_id":"<uuid>","code":"cannot_send"}
 ```
 
@@ -71,9 +73,11 @@ Mã lỗi khác: `no_group` (chưa có welcome), `pending_limit` (đã gửi 5 t
 - `epoch`: với `welcome` và `application` là epoch hiện tại của nhóm sau khi tạo tin; với `commit` là epoch mà commit dựa trên (trước khi áp dụng). Server tăng epoch sau mỗi commit
 - Server không đọc nội dung MLS nên tin vào `epoch` client khai
 - Tin đẩy qua WebSocket có thể đến lệch thứ tự. Thấy hổng `seq` thì tải lại bằng `after` và xử lý theo thứ tự
-- Bỏ qua tin do chính mình gửi khi đồng bộ
+- Bỏ qua tin do chính **thiết bị** này gửi (`sender_device_id`). Tin từ thiết bị khác của mình vẫn phải xử lý
+- Tin được đẩy tới mọi thiết bị của người nhận và thiết bị khác của người gửi
 - Lõi mã hoá áp dụng commit ngay khi tạo. Server từ chối commit thì phải khôi phục trạng thái đã lưu trước đó
-- `PUT /devices/current` phải gọi sau mỗi lần đăng nhập. Khoá khác khoá đang dùng nghĩa là máy mới: trả `201`, và app phải tạo khoá mới rồi vào lại các hội thoại. Cùng khoá thì trả `204`
+- `PUT /devices/current` phải gọi sau mỗi lần đăng nhập, trả `device_id`: `200` nếu khoá đã đăng ký, `201` nếu là thiết bị mới. Đủ 5 thiết bị thì lỗi `device_limit`, trừ khi gửi `replace_oldest`
+- Thiết bị đã bị gỡ phải tạo khoá mới, không đăng ký lại khoá cũ
 - Lỗi `not_ready` khi lấy KeyPackage: người nhận chưa sẵn sàng. `no_device`: phiên chưa đăng ký thiết bị
 
 ## Nội dung tin

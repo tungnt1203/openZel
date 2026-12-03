@@ -32,6 +32,7 @@ async fn server() -> Server {
 
 struct Client {
     id: String,
+    device_id: String,
     phone: String,
     token: String,
     device: Arc<Device>,
@@ -55,10 +56,13 @@ async fn sign_in(s: &Server, phone: String, id: String) -> Client {
     assert_eq!(status, 200);
     let token = session["token"].as_str().unwrap().to_string();
     let device = Device::new(id.clone()).unwrap();
-    let c = Client { id, phone, token, device };
-    // Server chỉ so khoá để biết có phải máy mới không.
-    let unique = json!({"signature_public_key": b64(Uuid::new_v4().as_bytes())});
-    assert_eq!(http(s, &c, "PUT", "/v1/devices/current", unique).await.0, 201);
+    let mut c = Client { id, device_id: String::new(), phone, token, device };
+    let key = json!({"signature_public_key": b64(&c.device.public_key().unwrap())});
+    let (status, body) = http(s, &c, "PUT", "/v1/devices/current", key.clone()).await;
+    assert_eq!(status, 201);
+    // Đăng ký lại cùng khoá không tạo thiết bị mới.
+    assert_eq!(http(s, &c, "PUT", "/v1/devices/current", key).await, (200, body.clone()));
+    c.device_id = body["device_id"].as_str().unwrap().into();
     let packages = json!({"packages": [b64(&c.device.key_package().unwrap())]});
     assert_eq!(http(s, &c, "POST", "/v1/key-packages", packages).await.0, 204);
     c
@@ -108,12 +112,16 @@ async fn send(socket: &mut Socket, frame: &Value) -> Value {
     recv(socket).await
 }
 
+fn packages(response: &Value) -> Vec<Vec<u8>> {
+    response["packages"].as_array().unwrap().iter().map(unb64).collect()
+}
+
 /// Lấy KeyPackage, tạo nhóm và gửi welcome. Trả về frame đã gửi và phản hồi.
 async fn start(s: &Server, from: &Client, socket: &mut Socket, to: &Client) -> Value {
     let (status, kp) = http(s, from, "POST", &format!("/v1/users/{}/key-packages/claim", to.id), Value::Null).await;
     assert_eq!(status, 200, "{kp}");
     let group = group_id(from, to);
-    let h = from.device.create_group(group.clone(), unb64(&kp["data"])).unwrap();
+    let h = from.device.create_group(group.clone(), packages(&kp)).unwrap();
     let epoch = from.device.epoch(group).unwrap();
     send(socket, &frame(to, Uuid::new_v4(), "welcome", epoch, &h.message, Some(&h.group_info))).await
 }
@@ -222,7 +230,7 @@ async fn strangers_are_pending_then_limited_and_blockable() {
 }
 
 #[tokio::test]
-async fn simultaneous_start_and_new_device() {
+async fn simultaneous_start_and_second_device() {
     let s = server().await;
     let (a, old) = (client(&s).await, client(&s).await);
     befriend(&s, &a, &old).await;
@@ -232,8 +240,8 @@ async fn simultaneous_start_and_new_device() {
 
     // Cả hai lấy khoá trước khi bên nào gửi welcome.
     let claim = |to: &Client| format!("/v1/users/{}/key-packages/claim", to.id);
-    let for_a = unb64(&http(&s, &a, "POST", &claim(&old), Value::Null).await.1["data"]);
-    let for_old = unb64(&http(&s, &old, "POST", &claim(&a), Value::Null).await.1["data"]);
+    let for_a = packages(&http(&s, &a, "POST", &claim(&old), Value::Null).await.1);
+    let for_old = packages(&http(&s, &old, "POST", &claim(&a), Value::Null).await.1);
     // Hết gói thường, chưa có gói dự phòng.
     assert_eq!(http(&s, &a, "POST", &claim(&old), Value::Null).await.1["code"], "not_ready");
 
@@ -248,11 +256,11 @@ async fn simultaneous_start_and_new_device() {
     old.device.join(unb64(&welcome["ciphertext"])).unwrap();
     let before_switch = text_frame(&a, &old, "truoc khi doi may");
 
-    // Đăng nhập máy mới.
+    // Đăng nhập máy thứ hai: máy cũ vẫn dùng được.
     let new = sign_in(&s, old.phone.clone(), old.id.clone()).await;
-    assert_eq!(http(&s, &old, "GET", "/v1/conversations", Value::Null).await.0, 401);
-    let closed = tokio::time::timeout(std::time::Duration::from_secs(5), wo.next()).await.unwrap();
-    assert!(!matches!(closed, Some(Ok(Ws::Text(_)))), "ket noi may cu phai dong");
+    assert_eq!(http(&s, &old, "GET", "/v1/conversations", Value::Null).await.0, 200);
+    let (_, list) = http(&s, &a, "GET", "/v1/conversations", Value::Null).await;
+    assert_eq!(list[0]["device_keys"].as_array().unwrap().len(), 3);
 
     let info_uri = format!("/v1/conversations/{conversation}/group-info");
     let info = http(&s, &new, "GET", &info_uri, Value::Null).await.1;
@@ -261,18 +269,46 @@ async fn simultaneous_start_and_new_device() {
     let join = new.device.join_external(unb64(&info["group_info"])).unwrap();
     let r = send(&mut wn, &frame(&a, Uuid::new_v4(), "commit", epoch, &join.message, Some(&join.group_info))).await;
     assert_eq!(r["type"], "ack");
-    assert_eq!(read(&a, &group, &recv(&mut wa).await), "<commit>");
-
-    let epoch = new.device.epoch(group.clone()).unwrap();
-    let remove = new.device.remove_old_devices(group.clone()).unwrap().unwrap();
-    let r = send(&mut wn, &frame(&a, Uuid::new_v4(), "commit", epoch, &remove.message, Some(&remove.group_info))).await;
-    assert_eq!(r["type"], "ack");
+    let to_a = recv(&mut wa).await;
+    assert_eq!(to_a["sender_device_id"], new.device_id.as_str());
+    assert_eq!(read(&a, &group, &to_a), "<commit>");
+    // Máy khác của người gửi cũng được đẩy.
+    assert_eq!(read(&old, &group, &recv(&mut wo).await), "<commit>");
 
     // Tin mã hoá bằng epoch cũ bị từ chối.
-    // A chưa xử lý commit thứ hai (đã nằm sẵn trong socket) mà gửi tin cũ.
-    let second_commit = recv(&mut wa).await;
     assert_eq!(send(&mut wa, &before_switch).await["code"], "stale_epoch");
-    assert_eq!(read(&a, &group, &second_commit), "<commit>");
-    send(&mut wa, &text_frame(&a, &new, "chao may moi")).await;
-    assert_eq!(read(&new, &group, &recv(&mut wn).await), "chao may moi");
+
+    send(&mut wa, &text_frame(&a, &new, "chao ca hai may")).await;
+    assert_eq!(read(&new, &group, &recv(&mut wn).await), "chao ca hai may");
+    assert_eq!(read(&old, &group, &recv(&mut wo).await), "chao ca hai may");
+
+    // Gỡ máy cũ: phiên bị huỷ, kết nối đóng, khoá biến khỏi danh sách.
+    let stranger = client(&s).await;
+    let remove_uri = format!("/v1/devices/{}", old.device_id);
+    assert_eq!(http(&s, &stranger, "DELETE", &remove_uri, Value::Null).await.0, 404);
+    assert_eq!(http(&s, &new, "DELETE", &remove_uri, Value::Null).await.0, 204);
+    assert_eq!(http(&s, &old, "GET", "/v1/conversations", Value::Null).await.0, 401);
+    let closed = tokio::time::timeout(std::time::Duration::from_secs(5), wo.next()).await.unwrap();
+    assert!(!matches!(closed, Some(Ok(Ws::Text(_)))), "ket noi may da go phai dong");
+    let (_, list) = http(&s, &a, "GET", "/v1/conversations", Value::Null).await;
+    assert_eq!(list[0]["device_keys"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn at_most_five_devices() {
+    let s = server().await;
+    let first = client(&s).await;
+    for _ in 0..4 {
+        sign_in(&s, first.phone.clone(), first.id.clone()).await;
+    }
+    let (_, session) = login(&s.app, &first.phone, "mat-khau-tot").await;
+    let token = session["token"].as_str().unwrap();
+    let mut body = json!({"signature_public_key": b64(Uuid::new_v4().as_bytes())});
+    let (status, error) = call(&s.app, "PUT", "/v1/devices/current", Some(token), body.clone()).await;
+    assert_eq!((status, error["code"].as_str()), (409, Some("device_limit")));
+    body["replace_oldest"] = json!(true);
+    assert_eq!(call(&s.app, "PUT", "/v1/devices/current", Some(token), body).await.0, 201);
+    assert_eq!(http(&s, &first, "GET", "/v1/devices", Value::Null).await.0, 401);
+    let (_, list) = call(&s.app, "GET", "/v1/devices", Some(token), Value::Null).await;
+    assert_eq!(list.as_array().unwrap().len(), 5);
 }

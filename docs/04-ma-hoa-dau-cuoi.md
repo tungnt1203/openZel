@@ -12,12 +12,10 @@ MLS (RFC 9420) qua thư viện `openmls` (MIT). Không tự viết thuật toán
 - Không biết: nội dung tin, khoá riêng
 - Vẫn biết: ai nhắn ai, lúc nào, kích thước tin, địa chỉ IP
 
-## Giai đoạn 1
-- Mỗi tài khoản **một thiết bị** hoạt động. Đăng nhập máy mới sẽ thu hồi máy cũ
-- Máy mới không đọc được lịch sử cũ. Mất máy là mất lịch sử
+## Thiết bị
+- Mỗi tài khoản tối đa **5 thiết bị**. Mỗi thiết bị là một thành viên riêng trong nhóm MLS, cùng danh tính người dùng
+- Thiết bị mới không đọc được lịch sử cũ. Mất hết thiết bị là mất lịch sử
 - Chưa có sao lưu khoá
-
-Vì vậy chưa thể dùng cùng lúc trên cả Mac và iPhone. Đây là việc đầu tiên của giai đoạn 2.
 
 ## Luồng
 1. Thiết bị tạo khoá, tải khoá công khai và một lô KeyPackage lên server
@@ -30,26 +28,21 @@ Tin nhắn chờ cũng được mã hoá đầu cuối như tin thường. Vì n
 ## Hai người bắt đầu chat cùng lúc
 `welcome` nào đến server trước thì được nhận. `welcome` đến sau cho cùng hội thoại bị từ chối với mã lỗi `group_exists`. App của bên đến sau tự bỏ nhóm vừa tạo, tham gia nhóm kia, mã hoá lại tin với `client_msg_id` mới rồi gửi. Người dùng không phải làm gì.
 
-## Đăng nhập máy mới
-Thêm máy mới vào từng hội thoại cũ, rồi xoá máy cũ. Không tạo nhóm mới.
+## Thêm và gỡ thiết bị
+**Thêm:** thiết bị mới đăng ký khoá, rồi với mỗi hội thoại lấy GroupInfo và tự vào bằng external commit. Không cần thiết bị khác đang online. Nếu một bên đã chặn bên kia thì server không nhận commit này. Nhóm đổi trước thì lấy GroupInfo mới và thử lại.
 
-Máy mới dùng **external commit** của MLS để tự vào nhóm, rồi gửi tiếp một commit thường để xoá máy cũ. Không cần máy cũ hay người kia đang online. Nếu một bên đã chặn bên kia thì server không nhận commit này.
+Khi tạo nhóm, người gửi mời mọi thiết bị của người nhận và các thiết bị khác của mình. Thiết bị hết KeyPackage thì tự vào sau.
 
-1. Máy mới đăng ký khoá. Server thu hồi máy cũ (phiên đăng nhập và KeyPackage chưa dùng)
-2. Với mỗi hội thoại, máy mới lấy GroupInfo mới nhất, tạo external commit và gửi lên
-3. Server nhận xong, máy mới tạo commit xoá máy cũ và gửi lên. Bị tắt giữa chừng thì làm lại bước này
-4. Máy của người kia áp dụng hai commit và cảnh báo khoá đã thay đổi
+**Gỡ:** server huỷ phiên và KeyPackage của thiết bị. `GET /conversations` trả khoá của các thiết bị đang hoạt động. Thiết bị còn lại (của mình hoặc người kia) thấy trong nhóm có khoá không còn hoạt động thì tạo commit xoá nó, ở lần đồng bộ kế tiếp. Trước khi có commit đó, thiết bị bị gỡ vẫn nằm trong nhóm nhưng không nhận được tin từ server.
 
-Không gộp hai việc vào một commit được: `openmls` 0.10.0-rc.1 chỉ tự xoá lá trùng khoá chữ ký, còn thêm lệnh xoá thủ công thì bị panic. Giữa hai commit, máy cũ vẫn nằm trong nhóm nhưng server đã thu hồi nên không nhận được tin.
+**Tin không đọc được:** tin gửi trước khi thiết bị mới vào nhóm. Thiết bị hiện một dòng thông báo, không tự yêu cầu gửi lại.
 
-Mỗi lần commit, thiết bị gửi kèm GroupInfo mới để server lưu.
-
-**Tin đang chờ:** tin gửi trước khi máy mới vào nhóm mà máy cũ chưa nhận thì chấp nhận mất. Máy mới hiện dòng "có tin không đọc được trên thiết bị này". Giai đoạn 1 không tự gửi lại.
+Server quyết định danh sách khoá đang hoạt động, nên server có thể khiến một thiết bị bị xoá khỏi nhóm (thiết bị đó sẽ tự vào lại), hoặc tự thêm thiết bị lạ bằng tài khoản. Mã an toàn đổi trong cả hai trường hợp.
 
 ## Chống mạo danh
 Server phát khoá công khai nên có thể tráo khoá. Hai người so **mã an toàn** (số hoặc QR). App cảnh báo khi khoá của người đang chat thay đổi.
 
-Hiện đã có mã 60 chữ số, tính từ danh tính và khoá chữ ký của hai thành viên. QR chưa làm. Đổi máy của một trong hai bên làm mã đổi.
+Hiện đã có mã 60 chữ số, tính từ danh tính và khoá chữ ký của hai thành viên. QR chưa làm. Thêm hoặc gỡ thiết bị của một trong hai bên làm mã đổi.
 
 ## Trên máy
 - Khoá riêng và khoá mở database nằm trong Keychain
@@ -70,7 +63,6 @@ Mã ở `crates/openzel-core` và `spike/swift`. Phiên bản đã dùng: `openm
 
 Chưa làm:
 - Chạy trên iPhone (máy phát triển chưa cài Xcode)
-- Kiểm tra hai commit khi thay máy qua server thật
 - Lưu trữ MLS cho bản thật: vẫn dùng bộ nhớ của `openmls` (chỉ dành cho thử nghiệm) và xuất toàn bộ trạng thái mỗi lần. App macOS mã hoá khối này trước khi ghi
 
 App macOS lưu trong SQLite, từng giá trị mã hoá AES-GCM bằng khoá giữ trong Keychain. Tên bảng, số dòng và kích thước vẫn nhìn thấy được. Khi mở app, toàn bộ lịch sử được nạp vào bộ nhớ

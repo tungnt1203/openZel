@@ -14,13 +14,28 @@ public struct FriendList: Codable {
 }
 
 struct LoginResponse: Codable { let token: String; let user: User }
-struct RemoteConversation: Codable { let id: String; let peer: User; let last_seq: Int; let pending: Bool }
+struct RemoteConversation: Codable {
+    let id: String
+    let peer: User
+    let last_seq: Int
+    let pending: Bool
+    let device_keys: [Data]
+}
 struct GroupInfoResponse: Codable { let group_info: Data; let epoch: UInt64 }
-struct KeyPackageResponse: Codable { let data: Data }
+struct KeyPackagesResponse: Codable { let packages: [Data] }
+struct DeviceResponse: Codable { let device_id: String }
+
+public struct DeviceInfo: Codable, Identifiable, Hashable {
+    public let id: String
+    public let name: String
+    public let current: Bool
+}
 
 struct RemoteMessage: Codable {
     let seq: Int
     let sender_id: String
+    let sender_device_id: String?
+    let epoch: UInt64
     let client_msg_id: String
     let kind: String
     let ciphertext: Data

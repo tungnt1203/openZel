@@ -51,6 +51,6 @@ Chat nhóm, file/ảnh, đã xem, đang gõ, thông báo đẩy, gọi thoại/v
 Chỉ Apple (macOS, iPhone), viết bằng SwiftUI. Chưa làm Android. Làm và thử trên macOS trước, iPhone sau.
 
 ## Mã hoá đầu cuối
-Có ngay từ giai đoạn 1, xem 04-ma-hoa-dau-cuoi.md. Giai đoạn 1 mỗi tài khoản một thiết bị.
+Có ngay từ giai đoạn 1, xem 04-ma-hoa-dau-cuoi.md. Giai đoạn 2 cho tối đa 5 thiết bị mỗi tài khoản.
 
 - Test: database của server không chứa nội dung tin ở dạng đọc được

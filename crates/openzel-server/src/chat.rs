@@ -42,6 +42,15 @@ pub(crate) async fn list(
     .bind(session.user_id)
     .fetch_all(&app.db)
     .await?;
+    let mut users: Vec<Uuid> = rows.iter().map(|r| r.1).collect();
+    users.push(session.user_id);
+    let keys: Vec<(Uuid, Vec<u8>)> = sqlx::query_as(
+        "SELECT user_id, signature_public_key FROM devices
+         WHERE user_id = ANY($1) AND revoked_at IS NULL",
+    )
+    .bind(&users)
+    .fetch_all(&app.db)
+    .await?;
     Ok(Json(
         rows.into_iter()
             .map(|(id, peer, display_name, last_seq, pending)| Conversation {
@@ -49,6 +58,11 @@ pub(crate) async fn list(
                 peer: User { id: peer, display_name },
                 last_seq,
                 pending,
+                device_keys: keys
+                    .iter()
+                    .filter(|(user, _)| *user == peer || *user == session.user_id)
+                    .map(|(_, key)| BASE64_STANDARD.encode(key))
+                    .collect(),
             })
             .collect(),
     ))
@@ -114,7 +128,7 @@ pub(crate) struct Page {
     limit: Option<i64>,
 }
 
-type MessageRow = (i64, Uuid, Uuid, String, i64, Vec<u8>, String);
+type MessageRow = (i64, Uuid, Option<Uuid>, Uuid, String, i64, Vec<u8>, String);
 
 /// `after`: các tin cũ nhất sau mốc. Ngược lại: các tin mới nhất trước `before`.
 /// Kết quả luôn xếp theo `seq` tăng dần.
@@ -126,7 +140,7 @@ pub(crate) async fn history(
 ) -> Result<Json<Vec<Message>>, ApiError> {
     peer_of(&app, id, session.user_id).await?;
     let rows: Vec<MessageRow> = sqlx::query_as(
-        r#"SELECT seq, sender_id, client_msg_id, kind, epoch, ciphertext,
+        r#"SELECT seq, sender_id, sender_device_id, client_msg_id, kind, epoch, ciphertext,
                   to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
            FROM messages
            WHERE conversation_id = $1
@@ -142,10 +156,11 @@ pub(crate) async fn history(
     .await?;
     let mut messages: Vec<Message> = rows
         .into_iter()
-        .map(|(seq, sender_id, client_msg_id, kind, epoch, ciphertext, created_at)| Message {
+        .map(|(seq, sender_id, sender_device_id, client_msg_id, kind, epoch, ciphertext, created_at)| Message {
             conversation_id: id,
             seq,
             sender_id,
+            sender_device_id,
             client_msg_id,
             kind: match kind.as_str() {
                 "welcome" => MessageKind::Welcome,
@@ -227,7 +242,10 @@ async fn handle(app: &App, session: &Session, text: &str) -> ServerFrame {
         Ok((conversation_id, seq, delivery)) => {
             // Chỉ đẩy tin sau khi transaction đã commit.
             if let Some(message) = delivery {
-                app.hub.push(to, &json(&ServerFrame::Message(message)));
+                // Tới mọi thiết bị của người nhận, và máy khác của người gửi.
+                let frame = json(&ServerFrame::Message(message));
+                app.hub.push(to, &frame, &[]);
+                app.hub.push(session.user_id, &frame, &session.token_hash);
             }
             ServerFrame::Ack { client_msg_id, conversation_id, seq }
         }
@@ -404,8 +422,8 @@ async fn store(
     };
     let created_at: String = sqlx::query_scalar(
         r#"INSERT INTO messages
-               (conversation_id, seq, sender_id, client_msg_id, kind, epoch, ciphertext)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)
+               (conversation_id, seq, sender_id, client_msg_id, kind, epoch, ciphertext, sender_device_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
            RETURNING to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')"#,
     )
     .bind(conversation)
@@ -415,6 +433,7 @@ async fn store(
     .bind(kind)
     .bind(msg.epoch)
     .bind(ciphertext)
+    .bind(session.device_id)
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -422,6 +441,7 @@ async fn store(
         conversation_id: conversation,
         seq,
         sender_id: me,
+        sender_device_id: session.device_id,
         client_msg_id: msg.client_msg_id,
         kind: msg.kind,
         epoch: msg.epoch,

@@ -84,28 +84,44 @@ await eventually("nhan bu dung thu tu sau khi mo lai") {
     await texts(b, a.me.id) == ["chao Binh", "chao An", "offline 1", "offline 2", "offline 3"]
 }
 
-// B dang nhap may moi.
+// B dang nhap may thu hai: ca hai may cung dung duoc.
 let newB = try await signIn(phoneB, "b2")
-try await Task.sleep(for: .milliseconds(500))
+check(try await newB.devices().count == 2, "co hai thiet bi")
 try await a.sync()
-try await a.send("gui may moi", to: bUser)
-await eventually("may moi nhan duoc") { await texts(newB, a.me.id) == ["gui may moi"] }
-try await newB.send("tu may moi", to: a.me)
-await eventually("A nhan tu may moi") { await texts(a, bUser.id).last == "tu may moi" }
-
-await eventually("doi may thi canh bao khoa thay doi") {
-    try? await a.sync()
-    return await chat(a, bUser.id)?.keyChanged == true
+try await a.send("gui ca hai may", to: bUser)
+await eventually("may thu nhat nhan duoc") { await texts(b, a.me.id).last == "gui ca hai may" }
+await eventually("may thu hai nhan duoc") { await texts(newB, a.me.id) == ["gui ca hai may"] }
+try await newB.send("tu may hai", to: a.me)
+await eventually("A nhan tu may hai") { await texts(a, bUser.id).last == "tu may hai" }
+await eventually("may mot thay tin may hai gui") {
+    let line = await chat(b, a.me.id)?.lines.last
+    return line?.text == "tu may hai" && line?.kind == .mine
 }
+await eventually("them may thi canh bao") { await chat(a, bUser.id)?.keyChanged == true }
 
-// Dang nhap lai may cu: duoc coi la may moi, giu lich su.
+// Go may thu nhat.
+try await newB.removeDevice(b.deviceId)
+do {
+    try await b.sync()
+    check(false, "may da go phai mat quyen")
+} catch {
+    check((error as? APIError)?.code == "unauthorized", "may da go mat quyen")
+}
 await b.logout()
+await eventually("may da go bi xoa khoi nhom") {
+    try? await a.sync()
+    return await chat(a, bUser.id)?.safetyNumber == chat(newB, a.me.id)?.safetyNumber
+}
+try await a.send("sau khi go", to: bUser)
+await eventually("may con lai van nhan") { await texts(newB, a.me.id).last == "sau khi go" }
+
+// Dang nhap lai may da go: la thiet bi moi, giu lich su.
 b = try await signIn(phoneB, "b")
 try await a.sync()
 try await a.send("ve may cu", to: bUser)
 await eventually("may cu vao lai, giu lich su") {
     let lines = await texts(b, a.me.id)
-    return lines.first == "chao Binh" && lines.last == "ve may cu"
+    return lines.first == "chao Binh" && lines.last == "ve may cu" && !lines.contains("sau khi go")
 }
 
 // A mat mang, go 6 tin; trong luc do B doi may. Co mang lai phai gui du, dung thu tu.
@@ -125,7 +141,7 @@ try await a.sync()
 let phoneC = newPhone()
 try await Session.register(server: server, phone: phoneC, password: "mat-khau-thu", name: "C")
 let c = try await signIn(phoneC, "c")
-for _ in 0..<17 { try await c.claimKeyPackage(b.me.id) }
+for _ in 0..<17 { try await c.claimKeyPackages(b.me.id) }
 check(try await b.unusedKeyPackages() < 5, "khoa sap het")
 try await b.connect()
 check(try await b.unusedKeyPackages() == 20, "tu bo sung khoa")

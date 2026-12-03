@@ -93,8 +93,12 @@ public final class Session: @unchecked Sendable {
             "POST", "/v1/register", body: ["phone": phone, "password": password, "display_name": name])
     }
 
+    /// Mã thiết bị này trên server.
+    public private(set) var deviceId = ""
+
     public static func login(
-        server: URL, phone: String, password: String, directory: URL, keys: KeyProvider = KeychainKeys()
+        server: URL, phone: String, password: String, directory: URL, keys: KeyProvider = KeychainKeys(),
+        deviceName: String = "Mac", replaceOldest: Bool = false
     ) async throws -> Session {
         var api = API(base: server)
         let login: LoginResponse = try await api.post("/v1/login", body: ["phone": phone, "password": password])
@@ -103,28 +107,67 @@ public final class Session: @unchecked Sendable {
         let store = try Store(directory: directory, userId: me.id, keys: keys)
 
         var data = try store.load() ?? Snapshot()
-        var device = data.device.isEmpty
-            ? try Device(userId: me.id) : try Device.restore(state: data.device)
-        var status = try await api.request(
-            "PUT", "/v1/devices/current", body: ["signature_public_key": try device.publicKey()]).0
-        let isNew = status == 201
-        if isNew && !data.device.isEmpty {
-            // Máy khác đã thay máy này: bỏ khoá cũ, giữ lịch sử đã đọc.
-            device = try Device(userId: me.id)
-            status = try await api.request(
-                "PUT", "/v1/devices/current", body: ["signature_public_key": try device.publicKey()]).0
+        let hadKeys = !data.device.isEmpty
+        var device = hadKeys ? try Device.restore(state: data.device) : try Device(userId: me.id)
+        var fresh = !hadKeys
+        // Thiết bị này đã bị gỡ từ máy khác: không dùng lại khoá cũ.
+        if hadKeys, let known = data.deviceId {
+            let active: [DeviceInfo] = try await api.get("/v1/devices")
+            if !active.contains(where: { $0.id == known }) {
+                device = try Device(userId: me.id)
+                fresh = true
+            }
         }
+        struct Register: Encodable {
+            let signature_public_key: Data
+            let name: String
+            let replace_oldest: Bool
+        }
+        func register() async throws -> (Int, String) {
+            let body = Register(
+                signature_public_key: try device.publicKey(), name: deviceName, replace_oldest: replaceOldest)
+            let (status, reply) = try await api.request("PUT", "/v1/devices/current", body: body)
+            return (status, try JSONDecoder().decode(DeviceResponse.self, from: reply).device_id)
+        }
+        var (status, deviceId) = try await register()
+        if status == 201 && !fresh {
+            // Dữ liệu của bản app cũ (chưa lưu mã thiết bị) mà khoá đã bị thu hồi.
+            let stale = deviceId
+            device = try Device(userId: me.id)
+            fresh = true
+            (status, deviceId) = try await register()
+            _ = try await api.request("DELETE", "/v1/devices/\(stale)")
+        }
+        let isNew = status == 201
         if isNew {
-            for id in data.chats.keys { data.chats[id]?.joined = false }
+            for id in data.chats.keys {
+                data.chats[id]?.joined = false
+                data.chats[id]?.safetyNumber = nil
+                for index in data.chats[id]!.lines.indices
+                where data.chats[id]!.lines[index].kind == .mine && data.chats[id]!.lines[index].seq == nil
+                    && data.chats[id]!.lines[index].failed == nil {
+                    data.chats[id]!.lines[index].failed = "not_sent"
+                }
+            }
             data.outbox = []
         }
+        data.deviceId = deviceId
         let session = Session(me: me, api: api, store: store, device: device, data: data)
+        session.deviceId = deviceId
         try session.save()
         if isNew {
             // Phải tải khoá trước khi người khác lấy được.
             try await session.uploadKeyPackages(count: 20, withLastResort: true)
         }
         return session
+    }
+
+    public func devices() async throws -> [DeviceInfo] { try await api.get("/v1/devices") }
+
+    /// Gỡ một thiết bị của mình, rồi xoá nó khỏi các nhóm mã hoá.
+    public func removeDevice(_ id: String) async throws {
+        _ = try await api.request("DELETE", "/v1/devices/\(id)")
+        try await sync()
     }
 
     private func uploadKeyPackages(count: Int, withLastResort: Bool) async throws {
@@ -151,11 +194,11 @@ public final class Session: @unchecked Sendable {
         return count.unused
     }
 
-    /// Lấy một KeyPackage của người khác. Kiểm thử cũng dùng để làm cạn khoá.
+    /// Lấy KeyPackage cho mọi thiết bị của một người. Kiểm thử cũng dùng để làm cạn khoá.
     @discardableResult
-    public func claimKeyPackage(_ userId: String) async throws -> Data {
-        let package: KeyPackageResponse = try await api.post("/v1/users/\(userId)/key-packages/claim")
-        return package.data
+    public func claimKeyPackages(_ userId: String) async throws -> [Data] {
+        let response: KeyPackagesResponse = try await api.post("/v1/users/\(userId)/key-packages/claim")
+        return response.packages
     }
 
     /// Người dùng xác nhận đã so khớp mã đang hiển thị.
@@ -299,7 +342,10 @@ public final class Session: @unchecked Sendable {
             chat.pending = conversation.pending
             data.chats[peerId] = chat
             // Một hội thoại lỗi không được chặn các hội thoại khác.
-            do { try await pull(conversation) } catch { print("sync \(conversation.id): \(error)") }
+            do {
+                try await pull(conversation)
+                try await reconcile(conversation)
+            } catch { print("sync \(conversation.id): \(error)") }
         }
         try save()
     }
@@ -330,61 +376,97 @@ public final class Session: @unchecked Sendable {
     }
 
     private func apply(_ message: RemoteMessage, peerId: String) {
-        guard message.sender_id != me.id else { return }
+        // Tin do chính thiết bị này gửi đã có sẵn trên máy.
+        let own = message.sender_id == me.id
+        if own && (message.sender_device_id == nil || message.sender_device_id == deviceId) {
+            // Server đã nhận commit nhưng máy không kịp lưu (mất ack): vào lại nhóm.
+            if message.kind == "commit", data.chats[peerId]?.joined == true,
+               let epoch = try? device.epoch(conversationId: groupId(peerId)), epoch <= message.epoch {
+                data.chats[peerId]?.joined = false
+            }
+            return
+        }
         let group = groupId(peerId)
         let joined = data.chats[peerId]?.joined == true
         switch message.kind {
         case "welcome":
             try? device.discardGroup(conversationId: group)
-            // Welcome cũ gửi cho máy trước sẽ lỗi, sau đó `rejoin` lo.
-            if (try? device.join(welcome: message.ciphertext)) != nil { data.chats[peerId]?.joined = true }
+            // Welcome không mời thiết bị này sẽ lỗi, sau đó `rejoin` lo.
+            data.chats[peerId]?.joined = (try? device.join(welcome: message.ciphertext)) != nil
         case "commit":
-            if joined, (try? device.process(conversationId: group, message: message.ciphertext)) != nil {
-                notice(peerId, "Khoá bảo mật của cuộc trò chuyện đã thay đổi", seq: message.seq)
+            guard joined else { return }
+            let before = try? device.safetyNumber(conversationId: group)
+            if (try? device.process(conversationId: group, message: message.ciphertext)) == nil {
+                // Lỗi ở commit đáng lẽ áp dụng được: trạng thái đã lệch.
+                if let epoch = try? device.epoch(conversationId: group), epoch <= message.epoch {
+                    data.chats[peerId]?.joined = false
+                }
+            } else if (try? device.isMember(conversationId: group)) != true {
+                data.chats[peerId]?.joined = false
+            } else if before != (try? device.safetyNumber(conversationId: group)) {
+                notice(peerId, "Danh sách thiết bị trong cuộc trò chuyện đã thay đổi", seq: message.seq)
             }
         default:
             if joined,
                case .application(let plaintext)? = try? device.process(conversationId: group, message: message.ciphertext) {
                 data.chats[peerId]?.lines.append(ChatLine(
-                    id: message.client_msg_id, kind: .theirs,
+                    id: message.client_msg_id, kind: own ? .mine : .theirs,
                     text: Content(decoding: plaintext).display, seq: message.seq, date: message.date))
-                let unread = data.chats[peerId]?.unread ?? 0
-                data.chats[peerId]?.unread = unread + 1
+                if !own {
+                    let unread = data.chats[peerId]?.unread ?? 0
+                    data.chats[peerId]?.unread = unread + 1
+                }
             } else {
                 notice(peerId, "Có tin không đọc được trên thiết bị này", seq: message.seq)
             }
         }
     }
 
-    /// Máy mới vào lại hội thoại: thêm mình bằng external commit, rồi xoá máy cũ.
+    /// Thiết bị chưa có trong nhóm tự thêm mình bằng external commit.
     private func rejoin(_ peerId: String, _ conversationId: String) async throws {
         let group = groupId(peerId)
-        let info: GroupInfoResponse = try await api.get("/v1/conversations/\(conversationId)/group-info")
-        let before = try device.exportState()
-        do {
-            try? device.discardGroup(conversationId: group)
-            let join = try device.joinExternal(groupInfo: info.group_info)
-            _ = try await transmit(Frame(
-                to: peerId, client_msg_id: newId(), kind: "commit", epoch: info.epoch,
-                ciphertext: join.message, group_info: join.groupInfo))
-        } catch {
-            device = try Device.restore(state: before)
-            throw error
+        for attempt in 1... {
+            let info: GroupInfoResponse = try await api.get("/v1/conversations/\(conversationId)/group-info")
+            let before = try device.exportState()
+            do {
+                try? device.discardGroup(conversationId: group)
+                let join = try device.joinExternal(groupInfo: info.group_info)
+                _ = try await transmit(Frame(
+                    to: peerId, client_msg_id: newId(), kind: "commit", epoch: info.epoch,
+                    ciphertext: join.message, group_info: join.groupInfo))
+                break
+            } catch {
+                device = try Device.restore(state: before)
+                // Thiết bị khác vừa đổi nhóm trước: lấy thông tin mới rồi thử lại.
+                guard (error as? APIError)?.code == "stale_epoch", attempt < 5 else { throw error }
+            }
         }
         data.chats[peerId]?.joined = true
         try save()
+    }
 
-        let joined = try device.exportState()
+    /// Xoá khỏi nhóm những thiết bị đã bị gỡ.
+    private func reconcile(_ conversation: RemoteConversation) async throws {
+        let peerId = conversation.peer.id
+        let group = groupId(peerId)
+        guard data.chats[peerId]?.joined == true else { return }
+        let members = try device.memberKeys(conversationId: group)
+        if members.allSatisfy(conversation.device_keys.contains) { return }
+        // Danh sách lấy trước khi đọc tin có thể thiếu thiết bị vừa vào: hỏi lại.
+        let latest: [RemoteConversation] = try await api.get("/v1/conversations")
+        guard let active = latest.first(where: { $0.id == conversation.id })?.device_keys, !active.isEmpty
+        else { return }
+        let before = try device.exportState()
         do {
             let epoch = try device.epoch(conversationId: group)
-            if let remove = try device.removeOldDevices(conversationId: group) {
-                _ = try await transmit(Frame(
-                    to: peerId, client_msg_id: newId(), kind: "commit", epoch: epoch,
-                    ciphertext: remove.message, group_info: remove.groupInfo))
-            }
+            guard let remove = try device.removeDevices(conversationId: group, activeKeys: active) else { return }
+            _ = try await transmit(Frame(
+                to: peerId, client_msg_id: newId(), kind: "commit", epoch: epoch,
+                ciphertext: remove.message, group_info: remove.groupInfo))
         } catch {
-            device = try Device.restore(state: joined)
-            throw error
+            device = try Device.restore(state: before)
+            // Thiết bị khác xoá trước: lần đồng bộ sau sẽ thấy.
+            guard (error as? APIError)?.code == "stale_epoch" else { throw error }
         }
         try save()
     }
@@ -415,12 +497,12 @@ public final class Session: @unchecked Sendable {
         // Đã có hội thoại mà chưa vào được thì không tạo nhóm thứ hai.
         if data.chats[peerId]?.conversationId != nil { throw APIError("not_joined") }
 
-        let package = try await claimKeyPackage(peerId)
+        let packages = try await claimKeyPackages(peerId) + claimKeyPackages(me.id)
         let group = groupId(peerId)
         let before = try device.exportState()
         do {
             try? device.discardGroup(conversationId: group)
-            let hello = try device.createGroup(conversationId: group, peerKeyPackage: package)
+            let hello = try device.createGroup(conversationId: group, keyPackages: packages)
             let reply = try await transmit(Frame(
                 to: peerId, client_msg_id: newId(), kind: "welcome",
                 epoch: try device.epoch(conversationId: group),

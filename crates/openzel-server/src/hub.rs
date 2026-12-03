@@ -54,12 +54,8 @@ impl Hub {
         self.retain(user, |c| c.session != session);
     }
 
-    pub fn disconnect_others(&self, user: Uuid, session: &[u8]) {
-        self.retain(user, |c| c.session == session);
-    }
-
     /// Kết nối đọc quá chậm bị đóng; client kết nối lại rồi đồng bộ.
-    pub fn push(&self, user: Uuid, frame: &str) {
-        self.retain(user, |c| c.tx.try_send(frame.to_string()).is_ok());
+    pub fn push(&self, user: Uuid, frame: &str, except_session: &[u8]) {
+        self.retain(user, |c| c.session == except_session || c.tx.try_send(frame.to_string()).is_ok());
     }
 }

@@ -57,6 +57,7 @@ struct Outgoing: Codable, Equatable {
 /// nên mỗi lần ghi là nguyên tử: không lệch nhau khi app bị tắt giữa chừng.
 struct Snapshot: Codable {
     var device = Data()
+    var deviceId: String?
     var chats: [String: Chat] = [:]
     var outbox: [Outgoing] = []
 }
@@ -159,6 +160,8 @@ final class Store {
             let decoder = JSONDecoder()
             if name == "device" {
                 snapshot.device = plain
+            } else if name == "deviceId" {
+                snapshot.deviceId = String(decoding: plain, as: UTF8.self)
             } else if name == "outbox" {
                 snapshot.outbox = try decoder.decode([Outgoing].self, from: plain)
             } else if name.hasPrefix("chat:") {
@@ -199,6 +202,7 @@ final class Store {
         try execute("BEGIN IMMEDIATE")
         do {
             if snapshot.device != saved.device { try put("device", snapshot.device) }
+            if snapshot.deviceId != saved.deviceId, let id = snapshot.deviceId { try put("deviceId", Data(id.utf8)) }
             if snapshot.outbox != saved.outbox { try put("outbox", JSONEncoder().encode(snapshot.outbox)) }
             for (peerId, chat) in snapshot.chats {
                 let old = saved.chats[peerId]
