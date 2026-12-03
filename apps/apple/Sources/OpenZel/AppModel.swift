@@ -43,6 +43,7 @@ final class AppModel {
             "not_ready": "Người này chưa sẵn sàng nhận tin",
             "pending_limit": "Chờ người nhận chấp nhận rồi mới gửi tiếp được",
             "too_many_requests": "Thao tác quá nhanh, thử lại sau",
+            "already_open": "Tài khoản này đang mở ở một cửa sổ khác trên máy",
         ][code] ?? "Lỗi: \(code)"
     }
 
@@ -75,6 +76,7 @@ final class AppModel {
                     self.online = true
                 } catch let error as APIError where error.code == "unauthorized" {
                     self.signedOut()
+                    await session.logout()
                     self.error = "Tài khoản đã đăng nhập ở máy khác hoặc phiên đã hết hạn"
                     return
                 } catch {

@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import SQLite3
 import Security
 
 public struct ChatLine: Codable, Identifiable, Hashable {
@@ -19,10 +20,14 @@ public struct Chat: Codable, Identifiable, Hashable {
     public var lines: [ChatLine] = []
     var lastSeq = 0
     var joined = false
+    /// Mã an toàn của nhóm hiện tại, và mã người dùng đã so khớp.
+    public var safetyNumber: String?
+    public var verifiedNumber: String?
+    public var keyChanged: Bool { verifiedNumber != nil && verifiedNumber != safetyNumber }
     public var id: String { peer.id }
 }
 
-struct Outgoing: Codable {
+struct Outgoing: Codable, Equatable {
     let peerId: String
     let clientMsgId: String
     let epoch: UInt64
@@ -64,25 +69,191 @@ public struct KeychainKeys: KeyProvider {
     }
 }
 
-struct Store {
-    private let file: URL
+/// Giữ khoá file để một tài khoản không bị mở hai lần cùng lúc.
+final class FileLock {
+    private var descriptor: Int32
+    var held: Bool { descriptor >= 0 }
+
+    init(_ url: URL) throws {
+        descriptor = open(url.path, O_CREAT | O_RDWR, 0o600)
+        guard descriptor >= 0 else { throw APIError("storage") }
+        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+            close(descriptor)
+            descriptor = -1
+            throw APIError("already_open")
+        }
+    }
+
+    func release() {
+        if held { close(descriptor) }
+        descriptor = -1
+    }
+
+    deinit { release() }
+}
+
+/// SQLite, mỗi giá trị được mã hoá bằng AES-GCM và gắn với khoá dòng của nó.
+/// Tên khoá không chứa id người chat ở dạng đọc được.
+/// Chỉ dùng từ một chỗ tại một thời điểm (`Session.queue`).
+final class Store {
+    let lock: FileLock
     private let key: SymmetricKey
+    private var db: OpaquePointer?
+    private let legacy: URL
+    /// Những gì đang nằm trên đĩa, để chỉ ghi phần đã đổi.
+    private var saved = Snapshot()
+    private var order: [String: Int] = [:]
+    private var nextOrder = 0
+
+    private struct ChatRow: Codable { let chat: Chat }
+    private struct LineRow: Codable { let peerId: String; let order: Int; let line: ChatLine }
 
     init(directory: URL, userId: String, keys: KeyProvider) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        file = directory.appendingPathComponent("\(userId).bin")
+        lock = try FileLock(directory.appendingPathComponent("\(userId).lock"))
         key = try keys.key(for: userId)
+        legacy = directory.appendingPathComponent("\(userId).bin")
+        let file = directory.appendingPathComponent("\(userId).db")
+        guard sqlite3_open(file.path, &db) == SQLITE_OK else { throw APIError("storage") }
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        try execute("PRAGMA synchronous = FULL")
+        try execute("PRAGMA secure_delete = ON")
+        try execute("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v BLOB NOT NULL) WITHOUT ROWID")
     }
 
+    deinit { sqlite3_close(db) }
+
     func load() throws -> Snapshot? {
-        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
-        let box = try AES.GCM.SealedBox(combined: Data(contentsOf: file))
-        return try JSONDecoder().decode(Snapshot.self, from: AES.GCM.open(box, using: key))
+        var snapshot = Snapshot()
+        var lines: [LineRow] = []
+        var found = false
+        let statement = try prepare("SELECT k, v FROM kv")
+        defer { sqlite3_finalize(statement) }
+        var step = sqlite3_step(statement)
+        while step == SQLITE_ROW {
+            found = true
+            let name = String(cString: sqlite3_column_text(statement, 0))
+            let count = Int(sqlite3_column_bytes(statement, 1))
+            let sealed = Data(bytes: sqlite3_column_blob(statement, 1), count: count)
+            let plain = try AES.GCM.open(
+                AES.GCM.SealedBox(combined: sealed), using: key, authenticating: Data(name.utf8))
+            let decoder = JSONDecoder()
+            if name == "device" {
+                snapshot.device = plain
+            } else if name == "outbox" {
+                snapshot.outbox = try decoder.decode([Outgoing].self, from: plain)
+            } else if name.hasPrefix("chat:") {
+                let chat = try decoder.decode(ChatRow.self, from: plain).chat
+                snapshot.chats[chat.id] = chat
+            } else {
+                let row = try decoder.decode(LineRow.self, from: plain)
+                order[name] = row.order
+                nextOrder = max(nextOrder, row.order + 1)
+                lines.append(row)
+            }
+            step = sqlite3_step(statement)
+        }
+        guard step == SQLITE_DONE else { throw APIError("storage") }
+        if !found { return try migrateLegacy() }
+        for row in lines.sorted(by: { $0.order < $1.order }) {
+            snapshot.chats[row.peerId]?.lines.append(row.line)
+        }
+        saved = snapshot
+        return snapshot
+    }
+
+    /// Bản trước lưu cả trạng thái trong một file mã hoá.
+    private func migrateLegacy() throws -> Snapshot? {
+        guard FileManager.default.fileExists(atPath: legacy.path) else { return nil }
+        let box = try AES.GCM.SealedBox(combined: Data(contentsOf: legacy))
+        let snapshot = try JSONDecoder().decode(Snapshot.self, from: AES.GCM.open(box, using: key))
+        try save(snapshot)
+        try FileManager.default.removeItem(at: legacy)
+        return snapshot
     }
 
     func save(_ snapshot: Snapshot) throws {
-        let sealed = try AES.GCM.seal(JSONEncoder().encode(snapshot), using: key)
-        try sealed.combined!.write(to: file, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        // Đã đăng xuất thì không được ghi đè lên phiên mở sau.
+        guard lock.held else { throw APIError("closed") }
+        var order = self.order
+        var nextOrder = self.nextOrder
+        try execute("BEGIN IMMEDIATE")
+        do {
+            if snapshot.device != saved.device { try put("device", snapshot.device) }
+            if snapshot.outbox != saved.outbox { try put("outbox", JSONEncoder().encode(snapshot.outbox)) }
+            for (peerId, chat) in snapshot.chats {
+                let old = saved.chats[peerId]
+                var header = chat
+                header.lines = []
+                var oldHeader = old
+                oldHeader?.lines = []
+                if header != oldHeader {
+                    try put("chat:\(tag(peerId))", JSONEncoder().encode(ChatRow(chat: header)))
+                }
+                if chat.lines == old?.lines { continue }
+                var before: [String: ChatLine] = [:]
+                for line in old?.lines ?? [] { before[lineKey(peerId, line)] = line }
+                for line in chat.lines {
+                    let name = lineKey(peerId, line)
+                    if before.removeValue(forKey: name) == line { continue }
+                    if order[name] == nil {
+                        order[name] = nextOrder
+                        nextOrder += 1
+                    }
+                    let row = LineRow(peerId: peerId, order: order[name]!, line: line)
+                    try put(name, JSONEncoder().encode(row))
+                }
+                for name in before.keys {
+                    try remove(name)
+                    order[name] = nil
+                }
+            }
+            try execute("COMMIT")
+        } catch {
+            try? execute("ROLLBACK")
+            throw error
+        }
+        saved = snapshot
+        self.order = order
+        self.nextOrder = nextOrder
+    }
+
+    private func tag(_ value: String) -> String {
+        HMAC<SHA256>.authenticationCode(for: Data(value.utf8), using: key)
+            .prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func lineKey(_ peerId: String, _ line: ChatLine) -> String {
+        "line:\(tag(peerId)):\(line.kind.rawValue):\(line.id)"
+    }
+
+    private func execute(_ sql: String) throws {
+        guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw APIError("storage") }
+    }
+
+    private func prepare(_ sql: String) throws -> OpaquePointer? {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { throw APIError("storage") }
+        return statement
+    }
+
+    private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+    private func put(_ name: String, _ plain: Data) throws {
+        let sealed = try AES.GCM.seal(plain, using: key, authenticating: Data(name.utf8)).combined!
+        let statement = try prepare("INSERT OR REPLACE INTO kv (k, v) VALUES (?1, ?2)")
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_text(statement, 1, name, -1, Self.transient)
+        _ = sealed.withUnsafeBytes {
+            sqlite3_bind_blob(statement, 2, $0.baseAddress, Int32($0.count), Self.transient)
+        }
+        guard sqlite3_step(statement) == SQLITE_DONE else { throw APIError("storage") }
+    }
+
+    private func remove(_ name: String) throws {
+        let statement = try prepare("DELETE FROM kv WHERE k = ?1")
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_text(statement, 1, name, -1, Self.transient)
+        guard sqlite3_step(statement) == SQLITE_DONE else { throw APIError("storage") }
     }
 }

@@ -63,6 +63,11 @@ pub struct KeyPackagesRequest {
 }
 
 #[derive(Serialize, Deserialize)]
+pub struct KeyPackageCount {
+    pub unused: i64,
+}
+
+#[derive(Serialize, Deserialize)]
 pub struct KeyPackage {
     pub data: String,
 }

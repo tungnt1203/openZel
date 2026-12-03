@@ -9,7 +9,7 @@ use openzel_protocol::{FriendList, FriendResponse, FriendStatus, User};
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::{invalid, ApiError, App, Session};
+use crate::{invalid, ApiError, App, Session, TOO_MANY};
 
 /// Mở transaction và khoá cặp người dùng, để mời và chặn cùng lúc không chen nhau.
 /// Trả về cặp đã xếp theo thứ tự (low, high).
@@ -87,6 +87,17 @@ pub(crate) async fn add_friend(
     let (mut tx, low, high) = lock_pair(&app, me, other).await?;
     if blocked_either_way(&mut tx, me, other).await? {
         return Err(ApiError(StatusCode::FORBIDDEN, "not_allowed"));
+    }
+    // Chỉ lời mời mới bị tính; mời lại hoặc chấp nhận thì không.
+    let known: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM friendships WHERE user_low = $1 AND user_high = $2)",
+    )
+    .bind(low)
+    .bind(high)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !known && !app.invites.take(&me.to_string()) {
+        return Err(TOO_MANY);
     }
     let status: String = sqlx::query_scalar(
         "INSERT INTO friendships AS f (user_low, user_high, requested_by, status)

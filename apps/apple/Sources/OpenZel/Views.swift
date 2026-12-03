@@ -101,6 +101,7 @@ struct ChatView: View {
     @Bindable var model: AppModel
     let peer: User
     @State private var draft = ""
+    @State private var showingNumber = false
 
     private var chat: Chat? { model.chats.first { $0.id == peer.id } }
     private var isBlocked: Bool { model.blocked.contains { $0.id == peer.id } }
@@ -117,6 +118,15 @@ struct ChatView: View {
                 .padding(8)
                 .background(.quaternary)
             }
+            if chat?.keyChanged == true {
+                HStack {
+                    Label("Khoá bảo mật đã thay đổi từ lần bạn so khớp", systemImage: "exclamationmark.shield")
+                    Spacer()
+                    Button("Xem mã an toàn") { showingNumber = true }
+                }
+                .padding(8)
+                .background(Color.orange.opacity(0.25))
+            }
             ScrollView {
                 LazyVStack(spacing: 6) {
                     ForEach(chat?.lines ?? []) { line in bubble(line) }
@@ -131,7 +141,37 @@ struct ChatView: View {
             .padding(8)
         }
         .navigationTitle(peer.display_name)
-        .toolbar { friendButtons }
+        .toolbar {
+            if chat?.safetyNumber != nil {
+                Button("Mã an toàn") { showingNumber = true }
+            }
+            friendButtons
+        }
+        .sheet(isPresented: $showingNumber) { safetySheet }
+    }
+
+    @ViewBuilder private var safetySheet: some View {
+        if let number = chat?.safetyNumber {
+            VStack(spacing: 16) {
+                Text("Mã an toàn với \(peer.display_name)").font(.headline)
+                Text(number)
+                    .font(.system(.title3, design: .monospaced))
+                    .multilineTextAlignment(.center)
+                    .textSelection(.enabled)
+                Text("So mã này trực tiếp hoặc qua cuộc gọi. Hai bên giống nhau thì không ai chen giữa.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if chat?.verifiedNumber == number { Label("Đã so khớp", systemImage: "checkmark.shield") }
+                HStack {
+                    Button("Đóng") { showingNumber = false }
+                    Button("Mã khớp nhau") {
+                        showingNumber = false
+                        act { try await $0.markVerified(peer.id, number: number) }
+                    }
+                }
+            }
+            .padding(24)
+            .frame(width: 420)
+        }
     }
 
     @ViewBuilder private var friendButtons: some View {

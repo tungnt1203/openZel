@@ -35,6 +35,7 @@ struct App {
     claims: Arc<Limiter>,
     sends: Arc<Limiter>,
     new_strangers: Arc<Limiter>,
+    invites: Arc<Limiter>,
     hub: Arc<hub::Hub>,
     /// Dùng khi số không tồn tại, để thời gian trả lời không lộ điều đó.
     dummy_hash: Arc<str>,
@@ -53,6 +54,7 @@ pub fn router(db: PgPool) -> Router {
         claims: Arc::new(Limiter::new(30, Duration::from_secs(60 * 60))),
         sends: Arc::new(Limiter::new(60, Duration::from_secs(60))),
         new_strangers: Arc::new(Limiter::new(20, Duration::from_secs(24 * 60 * 60))),
+        invites: Arc::new(Limiter::new(20, Duration::from_secs(24 * 60 * 60))),
         hub: Arc::default(),
         dummy_hash: hash_blocking("khong-phai-mat-khau-that").expect("argon2").into(),
     };
@@ -69,7 +71,7 @@ pub fn router(db: PgPool) -> Router {
         .route("/v1/devices/current", put(devices::register))
         .route(
             "/v1/key-packages",
-            post(devices::upload).layer(DefaultBodyLimit::max(256 * 1024)),
+            get(devices::count).post(devices::upload).layer(DefaultBodyLimit::max(256 * 1024)),
         )
         .route("/v1/users/{user_id}/key-packages/claim", post(devices::claim))
         .route("/v1/conversations", get(chat::list))

@@ -49,6 +49,8 @@ Mỗi lần commit, thiết bị gửi kèm GroupInfo mới để server lưu.
 ## Chống mạo danh
 Server phát khoá công khai nên có thể tráo khoá. Hai người so **mã an toàn** (số hoặc QR). App cảnh báo khi khoá của người đang chat thay đổi.
 
+Hiện đã có mã 60 chữ số, tính từ danh tính và khoá chữ ký của hai thành viên. QR chưa làm. Đổi máy của một trong hai bên làm mã đổi.
+
 ## Trên máy
 - Khoá riêng và khoá mở database nằm trong Keychain
 - Lịch sử đã giải mã lưu trong database cục bộ được mã hoá
@@ -69,5 +71,6 @@ Mã ở `crates/openzel-core` và `spike/swift`. Phiên bản đã dùng: `openm
 Chưa làm:
 - Chạy trên iPhone (máy phát triển chưa cài Xcode)
 - Kiểm tra hai commit khi thay máy qua server thật
-- Lưu trữ cho bản thật: bản thử dùng bộ nhớ của `openmls` (chỉ dành cho thử nghiệm) và xuất toàn bộ trạng thái mỗi lần. Khối này chứa khoá riêng chưa mã hoá
-- Gói KeyPackage dự phòng
+- Lưu trữ MLS cho bản thật: vẫn dùng bộ nhớ của `openmls` (chỉ dành cho thử nghiệm) và xuất toàn bộ trạng thái mỗi lần. App macOS mã hoá khối này trước khi ghi
+
+App macOS lưu trong SQLite, từng giá trị mã hoá AES-GCM bằng khoá giữ trong Keychain. Tên bảng, số dòng và kích thước vẫn nhìn thấy được. Khi mở app, toàn bộ lịch sử được nạp vào bộ nhớ

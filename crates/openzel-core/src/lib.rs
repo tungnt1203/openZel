@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use openmls::prelude::{tls_codec::*, *};
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_rust_crypto::OpenMlsRustCrypto;
+use sha2::{Digest, Sha512};
 
 uniffi::setup_scaffolding!();
 
@@ -309,6 +310,33 @@ impl Device {
     pub fn epoch(&self, conversation_id: String) -> Result<u64, CoreError> {
         let inner = self.inner.lock().map_err(mls)?;
         Ok(inner.group(&conversation_id)?.epoch().as_u64())
+    }
+
+    /// Mã an toàn: 60 chữ số tính từ danh tính và khoá chữ ký của các thành viên.
+    /// Hai máy trong cùng nhóm ra cùng một mã; khoá bị tráo thì mã khác.
+    pub fn safety_number(&self, conversation_id: String) -> Result<String, CoreError> {
+        let inner = self.inner.lock().map_err(mls)?;
+        let mut members: Vec<(Vec<u8>, Vec<u8>)> = inner
+            .group(&conversation_id)?
+            .members()
+            .map(|m| (m.credential.serialized_content().to_vec(), m.signature_key))
+            .collect();
+        members.sort();
+        let mut input = b"openzel safety number v1".to_vec();
+        for (identity, key) in members {
+            put(&mut input, &identity);
+            put(&mut input, &key);
+        }
+        let digest = Sha512::digest(&input);
+        let groups: Vec<String> = digest
+            .chunks_exact(5)
+            .take(12)
+            .map(|c| {
+                let n = c.iter().fold(0u64, |n, b| (n << 8) | u64::from(*b));
+                format!("{:05}", n % 100_000)
+            })
+            .collect();
+        Ok(groups.join(" "))
     }
 
     /// Số thành viên (lá) trong nhóm.

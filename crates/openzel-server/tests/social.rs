@@ -96,3 +96,23 @@ async fn bad_targets_and_other_peoples_data() {
     act(&app, &c, "DELETE", format!("/v1/friends/{}", a.id)).await;
     assert_eq!(counts(&app, &b).await, [0, 1, 0]);
 }
+
+#[tokio::test]
+async fn new_invites_are_limited_per_day() {
+    let (app, db) = app().await;
+    let a = person(&app).await;
+    let mut targets = Vec::new();
+    for _ in 0..21 {
+        // Tạo thẳng trong database để không vướng giới hạn đăng ký.
+        let id = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO users (id, phone, display_name, password_hash) VALUES ($1, $2, 'x', 'x')")
+            .bind(id).bind(new_phone()).execute(&db).await.unwrap();
+        targets.push(Person { id: id.to_string(), token: String::new() });
+    }
+    for target in &targets[..20] {
+        assert_eq!(add(&app, &a, target).await.0, 200);
+    }
+    assert_eq!(add(&app, &a, &targets[20]).await.0, 429);
+    // Mời lại người đã mời không bị tính.
+    assert_eq!(add(&app, &a, &targets[0]).await.0, 200);
+}

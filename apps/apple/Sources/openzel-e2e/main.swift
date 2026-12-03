@@ -2,7 +2,8 @@
 // Cần server chạy sẵn. Không dùng Keychain, dữ liệu ghi vào thư mục tạm.
 import CryptoKit
 import Foundation
-import OpenZelKit
+import SQLite3
+@testable import OpenZelKit
 
 struct FixedKey: KeyProvider {
     let value = SymmetricKey(size: .bits256)
@@ -54,6 +55,22 @@ check(await b.chats().first?.pending == true, "nguoi la nam o tin nhan cho")
 try await b.send("chao An", to: a.me)
 await eventually("A nhan tra loi") { await texts(a, bUser.id) == ["chao Binh", "chao An"] }
 
+func chat(_ session: Session, _ peer: String) async -> Chat? {
+    await session.chats().first { $0.id == peer }
+}
+
+let number = await chat(a, bUser.id)?.safetyNumber
+check(number != nil, "co ma an toan")
+check(await chat(b, a.me.id)?.safetyNumber == number, "hai ben cung ma an toan")
+try await a.markVerified(bUser.id, number: number!)
+
+do {
+    _ = try await signIn(phoneB, "b")
+    check(false, "mo hai lan phai bi tu choi")
+} catch {
+    check((error as? APIError)?.code == "already_open", "khong mo mot tai khoan hai lan")
+}
+
 // B tat app, A gui, B mo lai tren cung may.
 await b.logout()
 for i in 1...3 { try await a.send("offline \(i)", to: bUser) }
@@ -71,7 +88,13 @@ await eventually("may moi nhan duoc") { await texts(newB, a.me.id) == ["gui may 
 try await newB.send("tu may moi", to: a.me)
 await eventually("A nhan tu may moi") { await texts(a, bUser.id).last == "tu may moi" }
 
+await eventually("doi may thi canh bao khoa thay doi") {
+    try? await a.sync()
+    return await chat(a, bUser.id)?.keyChanged == true
+}
+
 // Dang nhap lai may cu: duoc coi la may moi, giu lich su.
+await b.logout()
 b = try await signIn(phoneB, "b")
 try await a.sync()
 try await a.send("ve may cu", to: bUser)
@@ -80,9 +103,56 @@ await eventually("may cu vao lai, giu lich su") {
     return lines.first == "chao Binh" && lines.last == "ve may cu"
 }
 
+// Dung het khoa thi app tai them khi ket noi lai.
+let phoneC = newPhone()
+try await Session.register(server: server, phone: phoneC, password: "mat-khau-thu", name: "C")
+let c = try await signIn(phoneC, "c")
+for _ in 0..<17 { try await c.claimKeyPackage(b.me.id) }
+check(try await b.unusedKeyPackages() < 5, "khoa sap het")
+try await b.connect()
+check(try await b.unusedKeyPackages() == 20, "tu bo sung khoa")
+
+// Luu tru: chuyen file cu, luu va doc lai, xoa dong, phat hien bi sua.
+do {
+    let folder = root.appendingPathComponent("store")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    var chatRow = Chat(peer: User(id: "peer-1", display_name: "Ten bi mat"))
+    chatRow.lines = (0..<5).map { (n: Int) in ChatLine(id: "\(n)", kind: .mine, text: "dong \(n)", seq: n) }
+    var old = Snapshot()
+    old.device = Data([1, 2, 3])
+    old.chats = ["peer-1": chatRow]
+    let legacy = folder.appendingPathComponent("u.bin")
+    try AES.GCM.seal(JSONEncoder().encode(old), using: keys.value).combined!.write(to: legacy)
+
+    var store: Store? = try Store(directory: folder, userId: "u", keys: keys)
+    var data = try store!.load()!
+    check(data.chats["peer-1"]?.lines == chatRow.lines && data.device == old.device, "chuyen du lieu tu file cu")
+    check(!FileManager.default.fileExists(atPath: legacy.path), "xoa file cu sau khi chuyen")
+
+    data.chats["peer-1"]?.lines.remove(at: 2)
+    data.chats["peer-1"]?.lines[0].text = "da sua"
+    data.chats["peer-1"]?.lines.append(ChatLine(id: "moi", kind: .theirs, text: "cuoi", seq: 9))
+    try store!.save(data)
+    store = nil
+    store = try Store(directory: folder, userId: "u", keys: keys)
+    check(try store!.load()!.chats["peer-1"]?.lines == data.chats["peer-1"]?.lines, "doc lai dung thu tu")
+    store = nil
+
+    let file = folder.appendingPathComponent("u.db")
+    let raw = try Data(contentsOf: file)
+    check(["da sua", "Ten bi mat", "peer-1"].allSatisfy { raw.range(of: Data($0.utf8)) == nil }, "database khong lo noi dung")
+
+    var db: OpaquePointer?
+    sqlite3_open(file.path, &db)
+    sqlite3_exec(db, "UPDATE kv SET v = (SELECT v FROM kv WHERE k = 'device') WHERE k LIKE 'chat:%'", nil, nil, nil)
+    sqlite3_close(db)
+    let tampered = try Store(directory: folder, userId: "u", keys: keys)
+    check((try? tampered.load()) == nil, "phat hien dong bi trao")
+}
+
 // File du lieu tren may khong doc duoc.
 let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)!
-    .compactMap { $0 as? URL }.filter { $0.pathExtension == "bin" }
+    .compactMap { $0 as? URL }.filter { $0.pathExtension == "db" && !$0.path.contains("/store/") }
 check(!files.isEmpty && files.allSatisfy {
     (try? Data(contentsOf: $0))?.range(of: Data("chao Binh".utf8)) == nil
 }, "du lieu tren may da ma hoa")

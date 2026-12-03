@@ -33,6 +33,7 @@ Chặn thì xoá luôn kết bạn và lời mời giữa hai người. Khi mộ
 | GET /users?phone= | tìm người dùng theo số, giới hạn tần suất |
 | PUT /devices/current | đăng ký khoá công khai của thiết bị |
 | POST /key-packages | tải lên một lô KeyPackage |
+| GET /key-packages | số gói dùng một lần còn lại; app tải thêm khi dưới 5 |
 | POST /users/{user_id}/key-packages/claim | lấy một KeyPackage, từ chối nếu bị chặn, giới hạn tần suất |
 | GET /friends | bạn bè và lời mời |
 | POST /friends/{user_id} | mời, hoặc chấp nhận lời mời đang chờ |
@@ -79,4 +80,4 @@ Mã lỗi khác: `no_group` (chưa có welcome), `pending_limit` (đã gửi 5 t
 Mở WebSocket trước và giữ tạm tin đến, sau đó gọi GET /conversations, tải phần thiếu bằng `after`, rồi gộp và loại trùng theo (conversation_id, seq).
 
 ## Giới hạn
-Văn bản tối đa 4000 ký tự (app kiểm tra), server giới hạn bản mã 32 KB. Giới hạn tần suất cho đăng nhập, đăng ký, gửi tin và lấy KeyPackage. Giới hạn riêng cho việc nhắn người lạ (số cụ thể chưa chốt).
+Văn bản tối đa 4000 ký tự (app kiểm tra), server giới hạn bản mã 32 KB. Giới hạn tần suất cho đăng nhập, đăng ký, gửi tin và lấy KeyPackage. Nhắn người lạ tối đa 20 người mới mỗi ngày và 5 tin khi chưa được chấp nhận. Lời mời kết bạn tối đa 20 mỗi ngày.

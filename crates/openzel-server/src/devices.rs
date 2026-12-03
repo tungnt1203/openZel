@@ -6,7 +6,7 @@ use axum::{
     Json,
 };
 use base64::{prelude::BASE64_STANDARD, Engine};
-use openzel_protocol::{DeviceRequest, KeyPackage, KeyPackagesRequest};
+use openzel_protocol::{DeviceRequest, KeyPackage, KeyPackageCount, KeyPackagesRequest};
 use uuid::Uuid;
 
 use crate::{invalid, social, ApiError, App, Session, TOO_MANY};
@@ -126,6 +126,22 @@ pub(crate) async fn upload(
     }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Số gói dùng một lần còn lại của thiết bị này, để app biết lúc nào cần tải thêm.
+pub(crate) async fn count(
+    State(app): State<App>,
+    session: Session,
+) -> Result<Json<KeyPackageCount>, ApiError> {
+    let device = session.device_id.ok_or(NO_DEVICE)?;
+    let unused: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM key_packages
+         WHERE device_id = $1 AND claimed_at IS NULL AND NOT last_resort",
+    )
+    .bind(device)
+    .fetch_one(&app.db)
+    .await?;
+    Ok(Json(KeyPackageCount { unused }))
 }
 
 /// Lấy một KeyPackage. Gói thường chỉ phát một lần, gói dự phòng dùng lại được.

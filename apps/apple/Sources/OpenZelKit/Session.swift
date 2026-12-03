@@ -122,13 +122,49 @@ public final class Session: @unchecked Sendable {
         try session.save()
         if isNew {
             // Phải tải khoá trước khi người khác lấy được.
-            let packages = try (0..<20).map { _ in try device.keyPackage() }
-            struct Upload: Encodable { let packages: [Data]; let last_resort: Data }
-            let upload = Upload(packages: packages, last_resort: try device.lastResortKeyPackage())
-            try session.save()
-            _ = try await api.request("POST", "/v1/key-packages", body: upload)
+            try await session.uploadKeyPackages(count: 20, withLastResort: true)
         }
         return session
+    }
+
+    private func uploadKeyPackages(count: Int, withLastResort: Bool) async throws {
+        struct Upload: Encodable { let packages: [Data]; let last_resort: Data? }
+        let upload = Upload(
+            packages: try (0..<count).map { _ in try device.keyPackage() },
+            last_resort: withLastResort ? try device.lastResortKeyPackage() : nil)
+        // Lưu khoá riêng trước, rồi mới công bố khoá công khai.
+        try save()
+        _ = try await api.request("POST", "/v1/key-packages", body: upload)
+    }
+
+    private func replenishKeyPackages() async throws {
+        struct Count: Decodable { let unused: Int }
+        let count: Count = try await api.get("/v1/key-packages")
+        if count.unused < 5 {
+            try await uploadKeyPackages(count: 20 - count.unused, withLastResort: false)
+        }
+    }
+
+    public func unusedKeyPackages() async throws -> Int {
+        struct Count: Decodable { let unused: Int }
+        let count: Count = try await api.get("/v1/key-packages")
+        return count.unused
+    }
+
+    /// Lấy một KeyPackage của người khác. Kiểm thử cũng dùng để làm cạn khoá.
+    @discardableResult
+    public func claimKeyPackage(_ userId: String) async throws -> Data {
+        let package: KeyPackageResponse = try await api.post("/v1/users/\(userId)/key-packages/claim")
+        return package.data
+    }
+
+    /// Người dùng xác nhận đã so khớp mã đang hiển thị.
+    public func markVerified(_ peerId: String, number: String) async throws {
+        try await queue.run { [self] in
+            guard data.chats[peerId]?.safetyNumber == number else { return }
+            data.chats[peerId]?.verifiedNumber = number
+            try save()
+        }
     }
 
     public func logout() async {
@@ -136,6 +172,8 @@ public final class Session: @unchecked Sendable {
         socket?.cancel()
         await pending.failAll()
         _ = try? await api.request("POST", "/v1/logout")
+        // Chờ việc đang chạy xong rồi mới nhả file.
+        try? await queue.run { [self] in store.lock.release() }
     }
 
     // MARK: - Bạn bè, chặn
@@ -183,7 +221,10 @@ public final class Session: @unchecked Sendable {
             await self?.pending.failAll()
         }
         try await sync()
-        try await queue.run { [self] in try await flush() }
+        try await queue.run { [self] in
+            try await replenishKeyPackages()
+            try await flush()
+        }
     }
 
     public var isConnected: Bool { socket?.state == .running && socket?.closeCode == .invalid }
@@ -220,6 +261,9 @@ public final class Session: @unchecked Sendable {
 
     private func save() throws {
         data.device = try device.exportState()
+        for (peerId, chat) in data.chats where chat.joined {
+            data.chats[peerId]?.safetyNumber = try? device.safetyNumber(conversationId: groupId(peerId))
+        }
         try store.save(data)
         onChange?(sorted())
     }
@@ -352,12 +396,12 @@ public final class Session: @unchecked Sendable {
         // Đã có hội thoại mà chưa vào được thì không tạo nhóm thứ hai.
         if data.chats[peerId]?.conversationId != nil { throw APIError("not_joined") }
 
-        let package: KeyPackageResponse = try await api.post("/v1/users/\(peerId)/key-packages/claim")
+        let package = try await claimKeyPackage(peerId)
         let group = groupId(peerId)
         let before = try device.exportState()
         do {
             try? device.discardGroup(conversationId: group)
-            let hello = try device.createGroup(conversationId: group, peerKeyPackage: package.data)
+            let hello = try device.createGroup(conversationId: group, peerKeyPackage: package)
             let reply = try await transmit(Frame(
                 to: peerId, client_msg_id: newId(), kind: "welcome",
                 epoch: try device.epoch(conversationId: group),

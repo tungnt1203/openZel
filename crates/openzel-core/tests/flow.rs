@@ -94,3 +94,19 @@ fn last_resort_package_works_twice() {
         b.join(h.message).unwrap();
     }
 }
+
+#[test]
+fn safety_number_matches_and_changes_with_new_key() {
+    let (a, b, group_info) = pair();
+    let before = a.safety_number(C.into()).unwrap();
+    assert_eq!(before, b.safety_number(C.into()).unwrap());
+    assert_eq!(before.split(' ').count(), 12);
+    let new = Device::new("binh".into()).unwrap();
+    let join = new.join_external(group_info).unwrap();
+    a.process(C.into(), join.message).unwrap();
+    let remove = new.remove_old_devices(C.into()).unwrap().unwrap();
+    a.process(C.into(), remove.message).unwrap();
+    let after = a.safety_number(C.into()).unwrap();
+    assert_ne!(before, after);
+    assert_eq!(after, new.safety_number(C.into()).unwrap());
+}
