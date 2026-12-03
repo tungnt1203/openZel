@@ -165,6 +165,7 @@ pub(crate) async fn history(
             kind: match kind.as_str() {
                 "welcome" => MessageKind::Welcome,
                 "commit" => MessageKind::Commit,
+                "receipt" => MessageKind::Receipt,
                 _ => MessageKind::Application,
             },
             epoch,
@@ -202,7 +203,10 @@ async fn serve(app: App, session: Session, mut socket: WebSocket) {
             },
             _ = ping.tick() => ws::Message::Ping(Default::default()),
             received = socket.recv() => match received {
-                Some(Ok(ws::Message::Text(text))) => ws::Message::text(json(&handle(&app, &session, &text).await)),
+                Some(Ok(ws::Message::Text(text))) => match handle(&app, &session, &text).await {
+                    Some(frame) => ws::Message::text(json(&frame)),
+                    None => continue,
+                },
                 Some(Ok(ws::Message::Ping(_) | ws::Message::Pong(_))) => continue,
                 _ => break,
             },
@@ -231,14 +235,50 @@ impl From<&'static str> for Failure {
     }
 }
 
-async fn handle(app: &App, session: &Session, text: &str) -> ServerFrame {
-    let Ok(ClientFrame::Send { to, client_msg_id, kind, epoch, ciphertext, group_info }) =
-        serde_json::from_str(text)
-    else {
-        return ServerFrame::Error { client_msg_id: None, code: "invalid".into() };
+/// Cả hai bên đã chấp nhận cuộc chat, không ai chặn ai, và phiên còn hiệu lực.
+async fn may_share_presence(app: &App, session: &Session, to: Uuid) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM conversations c
+             WHERE c.user_low = LEAST($1::uuid, $2::uuid) AND c.user_high = GREATEST($1::uuid, $2::uuid)
+               AND c.low_accepted AND c.high_accepted)
+         AND NOT EXISTS (
+             SELECT 1 FROM blocks
+             WHERE (blocker_id = $1 AND blocked_id = $2) OR (blocker_id = $2 AND blocked_id = $1))
+         AND EXISTS (SELECT 1 FROM sessions WHERE token_hash = $3 AND expires_at > now())",
+    )
+    .bind(session.user_id)
+    .bind(to)
+    .bind(&session.token_hash)
+    .fetch_one(&app.db)
+    .await
+}
+
+/// Không báo lỗi: người gửi không cần biết tín hiệu có tới hay không.
+async fn typing(app: &App, session: &Session, to: Uuid) {
+    if to == session.user_id || !app.typing.take(&session.user_id.to_string()) {
+        return;
+    }
+    match may_share_presence(app, session, to).await {
+        Ok(true) => app.hub.push(to, &json(&ServerFrame::Typing { from: session.user_id }), &[]),
+        Ok(false) => {}
+        Err(e) => eprintln!("database: {e}"),
+    }
+}
+
+async fn handle(app: &App, session: &Session, text: &str) -> Option<ServerFrame> {
+    let (to, client_msg_id, kind, epoch, ciphertext, group_info) = match serde_json::from_str(text) {
+        Ok(ClientFrame::Send { to, client_msg_id, kind, epoch, ciphertext, group_info }) => {
+            (to, client_msg_id, kind, epoch, ciphertext, group_info)
+        }
+        Ok(ClientFrame::Typing { to }) => {
+            typing(app, session, to).await;
+            return None;
+        }
+        Err(_) => return Some(ServerFrame::Error { client_msg_id: None, code: "invalid".into() }),
     };
     let outgoing = Outgoing { to, client_msg_id, kind, epoch, ciphertext, group_info };
-    match store(app, session, outgoing).await {
+    Some(match store(app, session, outgoing).await {
         Ok((conversation_id, seq, delivery)) => {
             // Chỉ đẩy tin sau khi transaction đã commit.
             if let Some(message) = delivery {
@@ -259,7 +299,7 @@ async fn handle(app: &App, session: &Session, text: &str) -> ServerFrame {
             };
             ServerFrame::Error { client_msg_id: Some(client_msg_id), code: code.into() }
         }
-    }
+    })
 }
 
 struct Outgoing {
@@ -288,7 +328,7 @@ async fn store(
     let me = session.user_id;
     let ciphertext = decode(&msg.ciphertext, MAX_CIPHERTEXT).ok_or("invalid")?;
     let group_info = match (msg.kind, &msg.group_info) {
-        (MessageKind::Application, _) => None,
+        (MessageKind::Application | MessageKind::Receipt, _) => None,
         (_, Some(data)) => Some(decode(data, MAX_CIPHERTEXT).ok_or("invalid")?),
         (_, None) => return Err("invalid".into()),
     };
@@ -324,7 +364,8 @@ async fn store(
     if social::blocked_either_way(&mut tx, me, msg.to).await? {
         return Err("cannot_send".into());
     }
-    if !app.sends.take(&me.to_string()) {
+    let limiter = if msg.kind == MessageKind::Receipt { &app.receipts } else { &app.sends };
+    if !limiter.take(&me.to_string()) {
         return Err("too_many_requests".into());
     }
 
@@ -406,6 +447,18 @@ async fn store(
             .execute(&mut *tx)
             .await?;
         }
+        // Người chưa chấp nhận cuộc chat không để lộ là đã đọc, và cũng không nhận được.
+        MessageKind::Receipt => {
+            let both: bool = sqlx::query_scalar(
+                "SELECT low_accepted AND high_accepted FROM conversations WHERE id = $1",
+            )
+            .bind(conversation)
+            .fetch_one(&mut *tx)
+            .await?;
+            if !both {
+                return Err("cannot_send".into());
+            }
+        }
         MessageKind::Welcome => {}
     }
 
@@ -419,6 +472,7 @@ async fn store(
         MessageKind::Welcome => "welcome",
         MessageKind::Commit => "commit",
         MessageKind::Application => "application",
+        MessageKind::Receipt => "receipt",
     };
     let created_at: String = sqlx::query_scalar(
         r#"INSERT INTO messages

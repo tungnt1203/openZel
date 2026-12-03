@@ -3,6 +3,8 @@ import Foundation
 /// Nội dung nằm trong phần mã hoá. Server không thấy. Xem docs/03.
 enum Content: Equatable {
     case text(String)
+    /// "Đã xem" tới `seq` này.
+    case read(Int)
     /// Loại hoặc phiên bản do app mới hơn gửi.
     case unsupported
 
@@ -10,6 +12,7 @@ enum Content: Equatable {
         let v: Int
         let type: String
         var text: String?
+        var seq: Int?
     }
 
     private struct Header: Decodable {
@@ -18,8 +21,13 @@ enum Content: Equatable {
     }
 
     func encoded() throws -> Data {
-        guard case .text(let text) = self else { throw APIError("unsupported_content") }
-        return try JSONEncoder().encode(Wire(v: 1, type: "text", text: text))
+        let wire: Wire
+        switch self {
+        case .text(let text): wire = Wire(v: 1, type: "text", text: text)
+        case .read(let seq): wire = Wire(v: 1, type: "read", seq: seq)
+        case .unsupported: throw APIError("unsupported_content")
+        }
+        return try JSONEncoder().encode(wire)
     }
 
     init(decoding data: Data) {
@@ -30,11 +38,11 @@ enum Content: Equatable {
             self = .text(String(decoding: data, as: UTF8.self))
             return
         }
-        if header.v == 1, header.type == "text",
-           let text = (try? decoder.decode(Wire.self, from: data))?.text {
-            self = .text(text)
-        } else {
-            self = .unsupported
+        let wire = header.v == 1 ? try? decoder.decode(Wire.self, from: data) : nil
+        switch (header.type, wire?.text, wire?.seq) {
+        case ("text", let text?, _): self = .text(text)
+        case ("read", _, let seq?): self = .read(seq)
+        default: self = .unsupported
         }
     }
 
@@ -42,6 +50,7 @@ enum Content: Equatable {
     var display: String {
         switch self {
         case .text(let text): text
+        case .read: ""
         case .unsupported: "Tin này cần phiên bản app mới hơn để xem"
         }
     }

@@ -14,6 +14,15 @@ final class AppModel {
     var error: String?
     var busy = false
     var online = false
+    /// Người đang gõ, kèm thời điểm hết hiển thị.
+    var typing: [String: Date] = [:]
+    var sendsReadReceipts = UserDefaults.standard.object(forKey: "readReceipts") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(sendsReadReceipts, forKey: "readReceipts")
+            session?.sendsReadReceipts = sendsReadReceipts
+        }
+    }
+    private var lastTypingSent = Date.distantPast
     private var poller: Task<Void, Never>?
 
     private let server = URL(string: ProcessInfo.processInfo.environment["OPENZEL_URL"] ?? "http://127.0.0.1:8080")!
@@ -73,12 +82,39 @@ final class AppModel {
                 throw error
             }
             session.onChange = { [weak self] chats in
-                Task { @MainActor in self?.chats = chats }
+                Task { @MainActor in
+                    guard let self else { return }
+                    // Có tin mới từ người đó thì thôi hiện "đang gõ".
+                    for chat in chats where chat.lines.count > self.chats.first(where: { $0.id == chat.id })?.lines.count ?? 0 {
+                        self.typing[chat.id] = nil
+                    }
+                    self.chats = chats
+                }
             }
+            session.onTyping = { [weak self] peer in
+                Task { @MainActor in self?.showTyping(peer) }
+            }
+            session.sendsReadReceipts = sendsReadReceipts
             self.session = session
             chats = await session.chats()
             startPolling()
         }
+    }
+
+    private func showTyping(_ peer: String) {
+        let until = Date().addingTimeInterval(5)
+        typing[peer] = until
+        Task {
+            try? await Task.sleep(for: .seconds(5))
+            if typing[peer] == until { typing[peer] = nil }
+        }
+    }
+
+    /// Gửi nhiều nhất 3 giây một lần trong lúc đang gõ.
+    func userIsTyping(to peer: String) {
+        guard Date().timeIntervalSince(lastTypingSent) > 3 else { return }
+        lastTypingSent = Date()
+        Task { await session?.sendTyping(to: peer) }
     }
 
     /// Kết nối lại khi rớt, và làm mới danh sách bạn bè.
@@ -117,6 +153,7 @@ final class AppModel {
         friends = FriendList()
         blocked = []
         devices = []
+        typing = [:]
         selected = nil
     }
 

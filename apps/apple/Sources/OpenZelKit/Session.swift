@@ -58,6 +58,7 @@ private struct Frame: Encodable {
 
 private struct ServerFrame: Decodable {
     let type: String
+    let from: String?
     let client_msg_id: String?
     let conversation_id: String?
     let seq: Int?
@@ -79,6 +80,10 @@ public final class Session: @unchecked Sendable {
 
     /// Gọi mỗi khi danh sách chat thay đổi.
     public var onChange: (@Sendable ([Chat]) -> Void)?
+    /// Gọi khi người kia đang gõ.
+    public var onTyping: (@Sendable (String) -> Void)?
+    /// Có gửi "đã xem" cho người khác không.
+    public var sendsReadReceipts = true
 
     private init(me: User, api: API, store: Store, device: Device, data: Snapshot) {
         self.me = me
@@ -251,7 +256,32 @@ public final class Session: @unchecked Sendable {
             guard data.chats[peerId]?.unread != nil else { return }
             data.chats[peerId]?.unread = nil
             try save()
+            // Không gửi được "đã xem" thì bỏ qua, lần đọc sau sẽ gửi mốc mới.
+            try? await sendReceipt(peerId)
         }
+    }
+
+    private func sendReceipt(_ peerId: String) async throws {
+        guard sendsReadReceipts, let chat = data.chats[peerId], chat.joined, !chat.pending,
+              let seq = chat.lines.compactMap({ $0.kind == .theirs ? $0.seq : nil }).max(),
+              seq > (chat.sentReadSeq ?? 0)
+        else { return }
+        let group = groupId(peerId)
+        let ciphertext = try device.encrypt(conversationId: group, plaintext: try Content.read(seq).encoded())
+        // Lưu trạng thái khoá trước khi gửi, để không bao giờ dùng lại một khoá.
+        try save()
+        _ = try await transmit(Frame(
+            to: peerId, client_msg_id: newId(), kind: "receipt",
+            epoch: try device.epoch(conversationId: group), ciphertext: ciphertext))
+        data.chats[peerId]?.sentReadSeq = seq
+        try save()
+    }
+
+    /// Tín hiệu tạm, mất cũng không sao.
+    public func sendTyping(to peerId: String) async {
+        let text = String(
+            decoding: (try? JSONEncoder().encode(["type": "typing", "to": peerId])) ?? Data(), as: UTF8.self)
+        try? await socket?.send(.string(text))
     }
 
     // MARK: - Kết nối và đồng bộ
@@ -297,6 +327,8 @@ public final class Session: @unchecked Sendable {
             if let id = frame.client_msg_id {
                 await pending.resolve(id, .failure(APIError(frame.code ?? "internal")))
             }
+        case "typing":
+            if let from = frame.from { onTyping?(from) }
         default:
             // Tin đẩy chỉ là tín hiệu: tải theo `seq` để luôn đúng thứ tự.
             // Chạy riêng để vòng đọc không bị chặn khi đang chờ ack.
@@ -405,6 +437,21 @@ public final class Session: @unchecked Sendable {
                 data.chats[peerId]?.joined = false
             } else if before != (try? device.safetyNumber(conversationId: group)) {
                 notice(peerId, "Danh sách thiết bị trong cuộc trò chuyện đã thay đổi", seq: message.seq)
+            }
+        case "receipt":
+            // Đọc không được (thiết bị mới) thì bỏ qua, không cần báo.
+            guard joined,
+                  case .application(let plaintext)? = try? device.process(conversationId: group, message: message.ciphertext),
+                  case .read(let seq) = Content(decoding: plaintext)
+            else { return }
+            if !own {
+                let previous = data.chats[peerId]?.peerReadSeq ?? 0
+                data.chats[peerId]?.peerReadSeq = max(seq, previous)
+            } else if let chat = data.chats[peerId],
+                      !chat.lines.contains(where: { $0.kind == .theirs && ($0.seq ?? 0) > seq }) {
+                // Mình đã đọc trên thiết bị khác.
+                data.chats[peerId]?.unread = nil
+                data.chats[peerId]?.sentReadSeq = seq
             }
         default:
             if joined,

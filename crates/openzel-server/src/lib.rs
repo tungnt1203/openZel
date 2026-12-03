@@ -34,6 +34,9 @@ struct App {
     searches: Arc<Limiter>,
     claims: Arc<Limiter>,
     sends: Arc<Limiter>,
+    /// "Đã xem" và "đang gõ" có hạn mức riêng, không ăn vào hạn mức gửi tin.
+    receipts: Arc<Limiter>,
+    typing: Arc<Limiter>,
     new_strangers: Arc<Limiter>,
     invites: Arc<Limiter>,
     hub: Arc<hub::Hub>,
@@ -53,6 +56,8 @@ pub fn router(db: PgPool) -> Router {
         searches: Arc::new(Limiter::new(30, Duration::from_secs(60 * 60))),
         claims: Arc::new(Limiter::new(30, Duration::from_secs(60 * 60))),
         sends: Arc::new(Limiter::new(60, Duration::from_secs(60))),
+        receipts: Arc::new(Limiter::new(60, Duration::from_secs(60))),
+        typing: Arc::new(Limiter::new(30, Duration::from_secs(60))),
         new_strangers: Arc::new(Limiter::new(20, Duration::from_secs(24 * 60 * 60))),
         invites: Arc::new(Limiter::new(20, Duration::from_secs(24 * 60 * 60))),
         hub: Arc::default(),

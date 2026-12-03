@@ -28,6 +28,10 @@ public struct Chat: Codable, Identifiable, Hashable {
     public var keyChanged: Bool { verifiedNumber != nil && verifiedNumber != safetyNumber }
     /// Số tin đến chưa mở xem. Optional để đọc được dữ liệu của bản trước.
     public var unread: Int?
+    /// Người kia đã xem tới `seq` này.
+    public var peerReadSeq: Int?
+    /// "Đã xem" cuối cùng mình đã gửi.
+    var sentReadSeq: Int?
     public var lastActivity: Date { lines.last { $0.date != nil }?.date ?? .distantPast }
     public var id: String { peer.id }
 

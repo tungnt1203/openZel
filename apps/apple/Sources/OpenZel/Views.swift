@@ -106,6 +106,7 @@ struct MainView: View {
                     }
                 }
             }
+            Toggle("Cho người khác biết khi tôi đã xem", isOn: $model.sendsReadReceipts)
             Button("Đóng") { showingDevices = false }.frame(maxWidth: .infinity, alignment: .trailing)
         }
         .padding(20)
@@ -192,8 +193,18 @@ struct ChatView: View {
                 .padding()
             }
             .defaultScrollAnchor(.bottom)
+            if model.typing[peer.id] != nil {
+                Text("\(peer.display_name) đang gõ…")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+            }
             HStack {
-                TextField("Nhắn tin", text: $draft).onSubmit(send)
+                TextField("Nhắn tin", text: $draft)
+                    .onSubmit(send)
+                    .onChange(of: draft) {
+                        if !draft.isEmpty, chat?.pending == false { model.userIsTyping(to: peer.id) }
+                    }
                 Button("Gửi", action: send).disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             .padding(8)
@@ -272,6 +283,10 @@ struct ChatView: View {
                         : .dateTime.day().month().hour().minute())
                         .font(.caption2).foregroundStyle(.secondary)
                 }
+                // Chỉ ghi ở tin mới nhất đã được xem.
+                if line.id == seenLine {
+                    Text("Đã xem").font(.caption2).foregroundStyle(.secondary)
+                }
                 if let failed = line.failed {
                     Text(AppModel.describe(APIError(failed))).font(.caption2).foregroundStyle(.red)
                 } else if line.kind == .mine && line.seq == nil {
@@ -280,6 +295,11 @@ struct ChatView: View {
             }
             if line.kind != .mine { Spacer(minLength: 40) }
         }
+    }
+
+    private var seenLine: String? {
+        guard let read = chat?.peerReadSeq else { return nil }
+        return chat?.lines.last { $0.kind == .mine && ($0.seq ?? .max) <= read }?.id
     }
 
     private func markRead() {

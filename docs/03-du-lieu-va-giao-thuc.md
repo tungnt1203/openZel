@@ -14,7 +14,7 @@ Trạng thái: đề xuất.
 | devices | id, user_id, signature_public_key, name, created_at, revoked_at | tối đa 5 thiết bị đang hoạt động mỗi user |
 | key_packages | id, device_id, data, claimed_at, last_resort | mỗi gói dùng một lần, trừ gói dự phòng |
 
-`kind` là `welcome`, `commit` hoặc `application`. `sessions` gắn thêm `device_id`.
+`kind` là `welcome`, `commit`, `application` hoặc `receipt`. `sessions` gắn thêm `device_id`.
 
 `seq` tăng dần theo từng hội thoại, cấp bằng cách cập nhật `last_seq` trong cùng transaction với việc lưu tin. Thứ tự dựa vào `seq`, không dựa vào đồng hồ.
 
@@ -90,6 +90,11 @@ Bản rõ của tin `application`, nằm trong phần mã hoá, là JSON:
 - Bản rõ không có `v` và `type` được hiểu là chữ trần (tin của bản app đầu)
 - `v` hoặc `type` chưa biết: app hiện "cần phiên bản mới hơn" và đồng bộ tiếp
 - App bản đầu không hiểu định dạng này, sẽ hiện nguyên JSON
+
+## Đã xem và đang gõ
+**Đã xem:** tin `kind` = `receipt`, bản rõ `{"v":1,"type":"read","seq":42}`, mã hoá và lưu như tin thường. Server biết đó là "đã xem" nhưng không biết mốc. Không tính vào giới hạn tin chờ, có hạn mức riêng 60 mỗi phút. Chỉ nhận khi cả hai đã chấp nhận cuộc chat. App cho tắt; khi tắt thì các thiết bị khác của mình cũng không đồng bộ được trạng thái đã đọc.
+
+**Đang gõ:** gửi `{"type":"typing","to":"<user_id>"}`, người kia nhận `{"type":"typing","from":"<user_id>"}`. Không lưu, không mã hoá (không có nội dung), không trả lời. Server bỏ qua nếu một bên chưa chấp nhận hoặc đã chặn. App gửi nhiều nhất 3 giây một lần và hiện trong 5 giây.
 
 ## Đồng bộ lại
 Mở WebSocket trước và giữ tạm tin đến, sau đó gọi GET /conversations, tải phần thiếu bằng `after`, rồi gộp và loại trùng theo (conversation_id, seq).

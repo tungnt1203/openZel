@@ -312,3 +312,32 @@ async fn at_most_five_devices() {
     let (_, list) = call(&s.app, "GET", "/v1/devices", Some(token), Value::Null).await;
     assert_eq!(list.as_array().unwrap().len(), 5);
 }
+
+#[tokio::test]
+async fn receipts_and_typing_only_between_accepted_users() {
+    let s = server().await;
+    let (a, b) = (client(&s).await, client(&s).await);
+    let mut wa = connect(&s, &a).await;
+    let ack = start(&s, &a, &mut wa, &b).await;
+    let conversation = ack["conversation_id"].as_str().unwrap().to_string();
+    let mut wb = connect(&s, &b).await;
+    let typing = |to: &Client| Ws::text(json!({"type": "typing", "to": to.id}).to_string());
+    let receipt = |to: &Client| frame(to, Uuid::new_v4(), "receipt", 1, b"ban ma", None);
+
+    // B chưa chấp nhận: không lộ gì theo cả hai chiều.
+    assert_eq!(send(&mut wa, &receipt(&b)).await["code"], "cannot_send");
+    wa.send(typing(&b)).await.unwrap();
+    wb.send(typing(&a)).await.unwrap();
+    // Tin thường vẫn tới, và là thứ đầu tiên B nhận được.
+    send(&mut wa, &text_frame(&a, &b, "xin chao")).await;
+    assert_eq!(recv(&mut wb).await["type"], "message");
+
+    let accept = format!("/v1/conversations/{conversation}/accept");
+    http(&s, &b, "POST", &accept, Value::Null).await;
+    wb.send(typing(&a)).await.unwrap();
+    assert_eq!(recv(&mut wa).await, json!({"type": "typing", "from": b.id}));
+    assert_eq!(send(&mut wb, &receipt(&a)).await["type"], "ack");
+    assert_eq!(recv(&mut wa).await["kind"], "receipt");
+    // Đang gõ không được lưu.
+    assert_eq!(history(&s, &a, &conversation, 0).await.len(), 3);
+}

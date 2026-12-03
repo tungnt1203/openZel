@@ -76,12 +76,43 @@ do {
     check((error as? APIError)?.code == "already_open", "khong mo mot tai khoan hai lan")
 }
 
+// Da xem va dang go.
+func lastMine(_ session: Session, _ peer: String) async -> Int? {
+    await chat(session, peer)?.lines.last { $0.kind == .mine }?.seq
+}
+try await a.markRead(bUser.id)
+await eventually("B biet A da xem") { await chat(b, a.me.id)?.peerReadSeq != nil }
+check(await chat(b, a.me.id)?.lines.allSatisfy { $0.kind != .notice } == true, "da xem khong hien thanh tin")
+b.sendsReadReceipts = false
+try await a.send("xem nhung khong bao", to: bUser)
+await eventually("B nhan tin") { await chat(b, a.me.id)?.unread != nil }
+let readBefore = await chat(a, bUser.id)?.peerReadSeq
+try await b.markRead(a.me.id)
+try await a.sync()
+check(await chat(a, bUser.id)?.peerReadSeq == readBefore, "tat da xem thi khong gui")
+b.sendsReadReceipts = true
+try await a.send("xem va bao", to: bUser)
+await eventually("B nhan tin tiep") { await chat(b, a.me.id)?.unread != nil }
+try await b.markRead(a.me.id)
+await eventually("A thay da xem dung moc") {
+    let seen = await chat(a, bUser.id)?.peerReadSeq
+    let mine = await lastMine(a, bUser.id)
+    return seen != nil && seen == mine
+}
+check(await chat(a, bUser.id)?.unread == nil, "da xem khong tinh la tin chua doc")
+
+final class Flag: @unchecked Sendable { var from: String? }
+let flag = Flag()
+a.onTyping = { flag.from = $0 }
+await b.sendTyping(to: a.me.id)
+await eventually("A thay B dang go") { flag.from == bUser.id }
+
 // B tat app, A gui, B mo lai tren cung may.
 await b.logout()
 for i in 1...3 { try await a.send("offline \(i)", to: bUser) }
 b = try await signIn(phoneB, "b")
 await eventually("nhan bu dung thu tu sau khi mo lai") {
-    await texts(b, a.me.id) == ["chao Binh", "chao An", "offline 1", "offline 2", "offline 3"]
+    await texts(b, a.me.id) == ["chao Binh", "chao An", "xem nhung khong bao", "xem va bao", "offline 1", "offline 2", "offline 3"]
 }
 
 // B dang nhap may thu hai: ca hai may cung dung duoc.
@@ -98,6 +129,16 @@ await eventually("may mot thay tin may hai gui") {
     return line?.text == "tu may hai" && line?.kind == .mine
 }
 await eventually("them may thi canh bao") { await chat(a, bUser.id)?.keyChanged == true }
+
+// Doc tren may nay thi may kia cung het chua doc.
+try await a.send("doc mot noi", to: bUser)
+await eventually("ca hai may bao chua doc") {
+    let one = await chat(b, a.me.id)?.unread
+    let two = await chat(newB, a.me.id)?.unread
+    return one != nil && two != nil
+}
+try await b.markRead(a.me.id)
+await eventually("may kia cung het chua doc") { await chat(newB, a.me.id)?.unread == nil }
 
 // Go may thu nhat.
 try await newB.removeDevice(b.deviceId)
@@ -150,6 +191,7 @@ check(try await b.unusedKeyPackages() == 20, "tu bo sung khoa")
 let tricky = "{\"v\":1,\"type\":\"text\",\"text\":\"gia mao\"} \n 👍"
 check(Content(decoding: try Content.text(tricky).encoded()) == .text(tricky), "ma hoa noi dung roi doc lai")
 check(Content(decoding: Data("tin kieu cu {khong phai json".utf8)) == .text("tin kieu cu {khong phai json"), "doc duoc tin cu")
+check(Content(decoding: try Content.read(7).encoded()) == .read(7), "doc lai moc da xem")
 for sample in [#"{"v":1,"type":"image","id":"x"}"#, #"{"v":2,"type":"text","text":"x"}"#, #"{"v":1,"type":"poll","text":5}"#, #"{"v":1,"type":"text"}"#] {
     check(Content(decoding: Data(sample.utf8)) == .unsupported, "loai chua biet: \(sample)")
 }

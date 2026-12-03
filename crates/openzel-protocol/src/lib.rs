@@ -112,6 +112,8 @@ pub enum MessageKind {
     Welcome,
     Commit,
     Application,
+    /// "Đã xem": mã hoá như tin thường, nhưng không tính là tin nhắn.
+    Receipt,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -139,6 +141,8 @@ pub enum ClientFrame {
         ciphertext: String,
         group_info: Option<String>,
     },
+    /// "Đang gõ": chuyển tiếp ngay, không lưu, không trả lời.
+    Typing { to: Uuid },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -146,6 +150,7 @@ pub enum ClientFrame {
 pub enum ServerFrame {
     Ack { client_msg_id: Uuid, conversation_id: Uuid, seq: i64 },
     Message(Message),
+    Typing { from: Uuid },
     Error { client_msg_id: Option<Uuid>, code: String },
 }
 

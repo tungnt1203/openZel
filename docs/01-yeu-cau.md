@@ -32,7 +32,7 @@ Hai người nhắn tin 1-1 được, không mất và không trùng tin.
 - Chống spam: giới hạn số người lạ được nhắn mỗi ngày và số tin gửi khi chưa được chấp nhận
 
 ## Ngoài phạm vi
-Chat nhóm, file/ảnh, đã xem, đang gõ, thông báo đẩy, gọi thoại/video.
+Chat nhóm, file/ảnh, đã xem, đang gõ, thông báo đẩy, gọi thoại/video. (Đã xem và đang gõ được thêm ở giai đoạn 2.)
 
 ## Yêu cầu chất lượng
 - Tin đã được server xác nhận thì không mất khi server khởi động lại
