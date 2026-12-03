@@ -7,6 +7,21 @@ public struct Quote: Codable, Hashable, Sendable {
     public var text: String
 }
 
+public struct Poll: Codable, Hashable, Sendable {
+    public var question: String
+    public var options: [String]
+    /// Các mục đã chọn theo id người bỏ phiếu.
+    public var votes: [String: [Int]] = [:]
+
+    /// 2 đến 10 mục, không rỗng, câu hỏi và mục không quá dài.
+    public static func valid(_ question: String, _ options: [String]) -> Bool {
+        (1...200).contains(question.count) && (2...10).contains(options.count)
+            && options.allSatisfy { (1...100).contains($0.count) }
+    }
+
+    public func count(_ option: Int) -> Int { votes.values.filter { $0.contains(option) }.count }
+}
+
 /// Nội dung nằm trong phần mã hoá. Server không thấy. Xem docs/03.
 enum Content: Equatable {
     case text(String)
@@ -20,6 +35,9 @@ enum Content: Equatable {
     case recall(target: String)
     /// Ghim hoặc bỏ ghim tin `target` cho mọi người.
     case pin(target: String, on: Bool)
+    case poll(question: String, options: [String])
+    /// Chọn các mục của bình chọn `target`; rỗng là bỏ phiếu.
+    case vote(target: String, choices: [Int])
     /// Loại hoặc phiên bản do app mới hơn gửi.
     case unsupported
 
@@ -33,6 +51,9 @@ enum Content: Equatable {
         var target: String?
         var emoji: String?
         var on: Bool?
+        var question: String?
+        var options: [String]?
+        var choices: [Int]?
     }
 
     private struct Header: Decodable {
@@ -50,6 +71,9 @@ enum Content: Equatable {
         case .react(let target, let emoji): wire = Wire(v: 1, type: "react", target: target, emoji: emoji)
         case .recall(let target): wire = Wire(v: 1, type: "recall", target: target)
         case .pin(let target, let on): wire = Wire(v: 1, type: "pin", target: target, on: on)
+        case .poll(let question, let options):
+            wire = Wire(v: 1, type: "poll", question: question, options: options)
+        case .vote(let target, let choices): wire = Wire(v: 1, type: "vote", target: target, choices: choices)
         case .unsupported: throw APIError("unsupported_content")
         }
         return try JSONEncoder().encode(wire)
@@ -70,6 +94,10 @@ enum Content: Equatable {
             self = .react(target: wire!.target!, emoji: wire!.emoji!)
         case ("pin", _, _) where wire?.target != nil && wire?.on != nil:
             self = .pin(target: wire!.target!, on: wire!.on!)
+        case ("poll", _, _) where wire?.question != nil && Poll.valid(wire!.question!, wire!.options ?? []):
+            self = .poll(question: wire!.question!, options: wire!.options!)
+        case ("vote", _, _) where wire?.target != nil && wire?.choices != nil:
+            self = .vote(target: wire!.target!, choices: wire!.choices!)
         case ("recall", _, _) where wire?.target != nil: self = .recall(target: wire!.target!)
         case ("read", _, let seq?): self = .read(seq)
         case ("file", _, _) where wire?.file != nil: self = .file(wire!.file!)
@@ -81,6 +109,10 @@ enum Content: Equatable {
         if case .file(let file) = self { file } else { nil }
     }
 
+    var poll: Poll? {
+        if case .poll(let question, let options) = self { Poll(question: question, options: options) } else { nil }
+    }
+
     var quote: Quote? {
         if case .reply(_, let quote) = self { quote } else { nil }
     }
@@ -88,7 +120,7 @@ enum Content: Equatable {
     /// Sửa một tin đã có, không tạo dòng mới.
     var isControl: Bool {
         switch self {
-        case .react, .recall, .pin: true
+        case .react, .recall, .pin, .vote: true
         default: false
         }
     }
@@ -97,7 +129,8 @@ enum Content: Equatable {
     var display: String {
         switch self {
         case .text(let text), .reply(let text, _): text
-        case .read, .react, .recall, .pin: ""
+        case .read, .react, .recall, .pin, .vote: ""
+        case .poll(let question, _): "Bình chọn: \(question)"
         case .file(let file): file.name
         case .unsupported: "Tin này cần phiên bản app mới hơn để xem"
         }

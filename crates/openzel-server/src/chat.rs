@@ -285,8 +285,13 @@ async fn typing(app: &App, session: &Session, to: Uuid) {
     if to == session.user_id || !app.typing.take(&session.user_id.to_string()) {
         return;
     }
+    match groups::is_group(app, to).await {
+        Ok(true) => return groups::typing(app, session, to).await,
+        Ok(false) => {}
+        Err(e) => return eprintln!("database: {e}"),
+    }
     match may_share_presence(app, session, to).await {
-        Ok(true) => app.hub.push(to, &json(&ServerFrame::Typing { from: session.user_id }), &[]),
+        Ok(true) => app.hub.push(to, &json(&ServerFrame::Typing { from: session.user_id, group: None }), &[]),
         Ok(false) => {}
         Err(e) => eprintln!("database: {e}"),
     }

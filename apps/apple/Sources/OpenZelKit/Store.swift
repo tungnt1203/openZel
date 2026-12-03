@@ -18,6 +18,7 @@ public struct ChatLine: Codable, Identifiable, Hashable {
     /// Cảm xúc theo id người thả.
     public var reactions: [String: String]?
     public var recalled: Bool?
+    public var poll: Poll?
     /// Id người gửi; chỉ ghi trong nhóm.
     public var sender: String?
 }
@@ -45,6 +46,12 @@ public struct Chat: Codable, Identifiable, Hashable {
     public var pins: [String]?
     public var pinnedLines: [ChatLine] {
         (pins ?? []).compactMap { id in lines.first { $0.id == id && $0.kind != .notice && $0.recalled != true } }
+    }
+    /// Trong nhóm: mỗi người khác đã xem tới `seq` nào.
+    public var reads: [String: Int]?
+    /// Tên những người đã xem tới tin có `seq` này.
+    public func readers(of seq: Int) -> [String] {
+        (members ?? []).filter { (reads?[$0.id] ?? 0) >= seq }.map(\.display_name)
     }
     /// Mình không còn trong nhóm.
     public var left: Bool?

@@ -153,7 +153,12 @@ pub enum ClientFrame {
 pub enum ServerFrame {
     Ack { client_msg_id: Uuid, conversation_id: Uuid, seq: i64 },
     Message(Message),
-    Typing { from: Uuid },
+    Typing {
+        from: Uuid,
+        /// Đang gõ trong nhóm nào.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<Uuid>,
+    },
     Error { client_msg_id: Option<Uuid>, code: String },
 }
 

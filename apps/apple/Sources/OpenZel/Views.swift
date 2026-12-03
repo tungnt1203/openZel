@@ -303,6 +303,8 @@ struct ChatView: View {
     @State private var forwarding: ChatLine?
     @State private var showingGroup = false
     @State private var showingProfile = false
+    @State private var showingMedia = false
+    @State private var creatingPoll = false
     @State private var recorder = VoiceRecorder()
     @FocusState private var typingFocused: Bool
     @Environment(\.controlActiveState) private var windowState
@@ -382,8 +384,8 @@ struct ChatView: View {
                     .padding(.horizontal, 12).padding(.top, 6)
                 }
             }
-            if model.typing[peer.id] != nil {
-                Text("\(peer.display_name) đang gõ…")
+            if let typing = model.typing[peer.id] {
+                Text("\(chat?.name(of: typing.user) ?? peer.display_name) đang gõ…")
                     .font(.caption).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 12)
@@ -429,11 +431,15 @@ struct ChatView: View {
                 Button { model.perform { try await recorder.start() } } label: { Image(systemName: "mic") }
                     .help("Ghi tin nhắn thoại")
                     .disabled(recorder.started != nil)
+                if chat?.isGroup == true {
+                    Button { creatingPoll = true } label: { Image(systemName: "chart.bar") }
+                        .help("Tạo bình chọn")
+                }
                 TextField("Nhắn tin", text: $draft)
                     .focused($typingFocused)
                     .onSubmit(send)
                     .onChange(of: draft) {
-                        if !draft.isEmpty, chat?.pending == false, chat?.isGroup == false { model.userIsTyping(to: peer.id) }
+                        if !draft.isEmpty, chat?.pending == false { model.userIsTyping(to: peer.id) }
                     }
                 Button("Gửi", action: send).disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
             }
@@ -451,6 +457,7 @@ struct ChatView: View {
         .onChange(of: chat?.unread, initial: true) { markRead() }
         .onChange(of: windowState) { markRead() }
         .toolbar {
+            Button("Ảnh & file") { showingMedia = true }
             if chat?.isGroup == true {
                 if chat?.left != true { Button("Thành viên") { showingGroup = true } }
             } else {
@@ -467,6 +474,15 @@ struct ChatView: View {
         .sheet(isPresented: $showingNumber) { safetySheet }
         .sheet(isPresented: $showingGroup) { GroupSheet(model: model, groupId: peer.id) }
         .sheet(isPresented: $showingProfile) { ProfileSheet(model: model, user: peer) }
+        .sheet(isPresented: $showingMedia) { MediaSheet(model: model, chatId: peer.id) }
+        .sheet(isPresented: $creatingPoll) { NewPollSheet(model: model, group: peer) }
+        // Kéo file từ Finder vào khung chat để gửi.
+        .dropDestination(for: URL.self) { urls, _ in
+            let files = urls.filter { $0.isFileURL && !$0.hasDirectoryPath }
+            guard chat?.left != true, !isBlocked, !files.isEmpty else { return false }
+            for url in files { model.sendFile(url, to: peer) }
+            return true
+        }
         .sheet(item: $forwarding) { ForwardSheet(model: model, line: $0) }
     }
 
@@ -547,6 +563,9 @@ struct ChatView: View {
                 // Chỉ ghi ở tin mới nhất đã được xem.
                 if line.id == seenLine {
                     Text("Đã xem").font(.caption2).foregroundStyle(.secondary)
+                } else if line.id == chat?.lines.last(where: { $0.kind == .mine && $0.seq != nil })?.id,
+                          chat?.isGroup == true, let seq = line.seq, let names = chat?.readers(of: seq), !names.isEmpty {
+                    Text("Đã xem: \(names.joined(separator: ", "))").font(.caption2).foregroundStyle(.secondary)
                 }
                 if let failed = line.failed {
                     Text(AppModel.describe(APIError(failed))).font(.caption2).foregroundStyle(.red)
@@ -559,7 +578,9 @@ struct ChatView: View {
     }
 
     @ViewBuilder private func content(_ line: ChatLine) -> some View {
-        if let file = line.file, let seconds = file.voiceSeconds {
+        if let poll = line.poll {
+            pollView(line, poll)
+        } else if let file = line.file, let seconds = file.voiceSeconds {
             VoiceBubble(model: model, file: file, seconds: seconds)
         } else if let file = line.file {
             FileBubble(model: model, file: file)
@@ -574,6 +595,37 @@ struct ChatView: View {
             .background(line.kind == .mine ? Color.blue.opacity(0.22) : Color.gray.opacity(0.2))
             .clipShape(RoundedRectangle(cornerRadius: 12))
         }
+    }
+
+    private func pollView(_ line: ChatLine, _ poll: Poll) -> some View {
+        let me = model.session?.me.id ?? ""
+        let mine = poll.votes[me] ?? []
+        let canVote = line.seq != nil && chat?.left != true
+        return VStack(alignment: .leading, spacing: 8) {
+            Label(poll.question, systemImage: "chart.bar").bold()
+            ForEach(Array(poll.options.enumerated()), id: \.offset) { index, option in
+                Button {
+                    let choices = mine.contains(index) ? mine.filter { $0 != index } : mine + [index]
+                    model.perform { try await model.session?.vote(choices, on: line.id, in: peer) }
+                } label: {
+                    HStack {
+                        Image(systemName: mine.contains(index) ? "checkmark.square.fill" : "square")
+                        Text(option)
+                        Spacer()
+                        Text("\(poll.count(index))").monospacedDigit()
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canVote)
+                .help(poll.votes.filter { $0.value.contains(index) }
+                    .map { chat?.name(of: $0.key) ?? "Thành viên cũ" }.sorted().joined(separator: ", "))
+            }
+            Text("\(poll.votes.count) người đã bình chọn").font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(10)
+        .frame(width: 280)
+        .background(Color.gray.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
     }
 
     /// Tô đậm các đoạn `@Tên` trong nhóm.
@@ -663,7 +715,8 @@ struct ChatView: View {
                 let pinned = chat?.pins?.contains(line.id) == true
                 Button(pinned ? "Bỏ ghim tin" : "Ghim tin") { pin(line, !pinned) }
             }
-            Button("Chuyển tiếp…") { forwarding = line }
+            // Bình chọn chuyển tiếp thì mất các lựa chọn nên không cho.
+            if line.poll == nil { Button("Chuyển tiếp…") { forwarding = line } }
         }
         if line.file == nil && line.recalled != true {
             Button("Sao chép") {
@@ -714,6 +767,77 @@ struct ChatView: View {
         let quoted = replying
         replyingId = nil
         model.perform { try await model.session?.send(text, to: peer, replyingTo: quoted) }
+    }
+}
+
+/// Ảnh, file và tin thoại đã gửi trong hội thoại, mới nhất trước.
+struct MediaSheet: View {
+    let model: AppModel
+    let chatId: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let files = (model.chats.first { $0.id == chatId }?.lines ?? [])
+            .filter { $0.file != nil && $0.seq != nil }.reversed()
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Ảnh & file (\(files.count))").font(.headline)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    ForEach(Array(files)) { line in
+                        VStack(alignment: .leading, spacing: 4) {
+                            if let date = line.date {
+                                Text(Timeline.dayLabel(date)).font(.caption).foregroundStyle(.secondary)
+                            }
+                            if let file = line.file, let seconds = file.voiceSeconds {
+                                VoiceBubble(model: model, file: file, seconds: seconds)
+                            } else if let file = line.file {
+                                FileBubble(model: model, file: file)
+                            }
+                        }
+                    }
+                    if files.isEmpty { Text("Chưa có ảnh hay file nào").foregroundStyle(.secondary) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Button("Đóng") { dismiss() }
+                .keyboardShortcut(.cancelAction)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .padding(20)
+        .frame(width: 380, height: 460)
+    }
+}
+
+struct NewPollSheet: View {
+    let model: AppModel
+    let group: User
+    @Environment(\.dismiss) private var dismiss
+    @State private var question = ""
+    @State private var options = ["", ""]
+
+    var body: some View {
+        let filled = options.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let title = question.trimmingCharacters(in: .whitespaces)
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Tạo bình chọn").font(.headline)
+            TextField("Câu hỏi", text: $question)
+            ForEach(options.indices, id: \.self) { index in
+                TextField("Lựa chọn \(index + 1)", text: $options[index])
+            }
+            if options.count < 10 { Button("Thêm lựa chọn") { options.append("") }.buttonStyle(.link) }
+            HStack {
+                Spacer()
+                Button("Huỷ") { dismiss() }
+                Button("Tạo") {
+                    model.perform { try await model.session?.createPoll(title, options: filled, in: group) }
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(!Poll.valid(title, filled))
+            }
+        }
+        .padding(20)
+        .frame(width: 360)
     }
 }
 

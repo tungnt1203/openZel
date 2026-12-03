@@ -61,6 +61,7 @@ private struct Frame: Encodable {
 private struct ServerFrame: Decodable {
     let type: String
     let from: String?
+    let group: String?
     let client_msg_id: String?
     let conversation_id: String?
     let seq: Int?
@@ -85,7 +86,7 @@ public final class Session: @unchecked Sendable {
     /// Gọi mỗi khi danh sách chat thay đổi.
     public var onChange: (@Sendable ([Chat]) -> Void)?
     /// Gọi khi người kia đang gõ.
-    public var onTyping: (@Sendable (String) -> Void)?
+    public var onTyping: (@Sendable (_ chatId: String, _ userId: String) -> Void)?
     /// Có gửi "đã xem" cho người khác không.
     public var sendsReadReceipts = true
 
@@ -266,7 +267,7 @@ public final class Session: @unchecked Sendable {
     }
 
     private func sendReceipt(_ peerId: String) async throws {
-        guard sendsReadReceipts, let chat = data.chats[peerId], !chat.isGroup, chat.joined, !chat.pending,
+        guard sendsReadReceipts, let chat = data.chats[peerId], chat.left != true, chat.joined, !chat.pending,
               let seq = chat.lines.compactMap({ $0.kind == .theirs ? $0.seq : nil }).max(),
               seq > (chat.sentReadSeq ?? 0)
         else { return }
@@ -499,7 +500,7 @@ public final class Session: @unchecked Sendable {
                 await pending.resolve(id, .failure(APIError(frame.code ?? "internal")))
             }
         case "typing":
-            if let from = frame.from { onTyping?(from) }
+            if let from = frame.from { onTyping?(frame.group ?? from, from) }
         default:
             // Tin đẩy chỉ là tín hiệu: tải theo `seq` để luôn đúng thứ tự.
             // Chạy riêng để vòng đọc không bị chặn khi đang chờ ack.
@@ -648,7 +649,11 @@ public final class Session: @unchecked Sendable {
                   case .application(let plaintext)? = try? device.process(conversationId: group, message: message.ciphertext),
                   case .read(let seq) = Content(decoding: plaintext)
             else { return }
-            if !own {
+            if !own && isGroup(peerId) {
+                var reads = data.chats[peerId]?.reads ?? [:]
+                reads[message.sender_id] = max(seq, reads[message.sender_id] ?? 0)
+                data.chats[peerId]?.reads = reads
+            } else if !own {
                 let previous = data.chats[peerId]?.peerReadSeq ?? 0
                 data.chats[peerId]?.peerReadSeq = max(seq, previous)
             } else if let chat = data.chats[peerId],
@@ -669,7 +674,7 @@ public final class Session: @unchecked Sendable {
                 data.chats[peerId]?.lines.append(ChatLine(
                     id: message.client_msg_id, kind: own ? .mine : .theirs,
                     text: content.display, seq: message.seq, date: message.date, file: content.file,
-                    reply: content.quote, sender: sender))
+                    reply: content.quote, poll: content.poll, sender: sender))
                 if !own {
                     let unread = data.chats[peerId]?.unread ?? 0
                     data.chats[peerId]?.unread = unread + 1
@@ -707,11 +712,18 @@ public final class Session: @unchecked Sendable {
             lines[index].file = nil
             lines[index].reply = nil
             lines[index].reactions = nil
+            lines[index].poll = nil
             lines[index].recalled = true
             data.chats[peerId]?.pins?.removeAll { $0 == target }
             for other in lines.indices where lines[other].reply?.id == target {
                 lines[other].reply?.text = recalledText
             }
+        case .vote(let target, let choices):
+            guard let index = lines.firstIndex(where: { $0.id == target && $0.poll != nil }),
+                  let count = lines[index].poll?.options.count,
+                  choices.allSatisfy({ (0..<count).contains($0) })
+            else { return }
+            lines[index].poll?.votes[sender] = choices.isEmpty ? nil : Array(Set(choices)).sorted()
         case .pin(let target, let on):
             guard lines.contains(where: { $0.id == target && $0.kind != .notice && $0.recalled != true })
             else { return }
@@ -865,6 +877,16 @@ public final class Session: @unchecked Sendable {
         try await send(.pin(target: lineId, on: on), to: peer)
     }
 
+    public func createPoll(_ question: String, options: [String], in group: User) async throws {
+        guard Poll.valid(question, options) else { throw APIError("invalid_poll") }
+        try await send(.poll(question: question, options: options), to: group)
+    }
+
+    /// Thay toàn bộ lựa chọn của mình; rỗng là bỏ phiếu.
+    public func vote(_ choices: [Int], on lineId: String, in group: User) async throws {
+        try await send(.vote(target: lineId, choices: choices), to: group)
+    }
+
     private func send(_ content: Content, to peer: User) async throws {
         try await queue.run { [self] in
             if data.chats[peer.id] == nil { data.chats[peer.id] = Chat(peer: peer) }
@@ -958,7 +980,7 @@ public final class Session: @unchecked Sendable {
         let sender = isGroup(peerId) ? me.id : nil
         data.chats[peerId]?.lines.append(ChatLine(
             id: id, kind: .mine, text: content.display, date: Date(), file: content.file,
-            reply: content.quote, sender: sender))
+            reply: content.quote, poll: content.poll, sender: sender))
     }
 
     private func flush() async throws {

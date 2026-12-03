@@ -21,8 +21,8 @@ final class AppModel {
     var busy = false
     var online = false
     var uploading = 0
-    /// Người đang gõ, kèm thời điểm hết hiển thị.
-    var typing: [String: Date] = [:]
+    /// Hội thoại đang có người gõ: ai, và thời điểm hết hiển thị.
+    var typing: [String: (user: String, until: Date)] = [:]
     var sendsReadReceipts = UserDefaults.standard.object(forKey: "readReceipts") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(sendsReadReceipts, forKey: "readReceipts")
@@ -90,6 +90,7 @@ final class AppModel {
             "image_metadata": "Không xoá được thông tin trong ảnh nên chưa gửi",
             "invalid_group_name": "Tên nhóm cần 1 đến 50 ký tự",
             "invalid_members": "Nhóm cần từ 2 đến 50 người",
+            "invalid_poll": "Bình chọn cần câu hỏi và 2 đến 10 lựa chọn",
             "wrong_password": "Mật khẩu hiện tại không đúng",
             "bad_code": "Không đọc được mã kết bạn",
             "invalid_bio": "Giới thiệu tối đa 150 ký tự",
@@ -129,8 +130,8 @@ final class AppModel {
                     self.updateBadge()
                 }
             }
-            session.onTyping = { [weak self] peer in
-                Task { @MainActor in self?.showTyping(peer) }
+            session.onTyping = { [weak self] chat, user in
+                Task { @MainActor in self?.showTyping(chat, user) }
             }
             session.sendsReadReceipts = sendsReadReceipts
             notifications.onOpen = { [weak self] id in
@@ -182,12 +183,12 @@ final class AppModel {
         }
     }
 
-    private func showTyping(_ peer: String) {
+    private func showTyping(_ chat: String, _ user: String) {
         let until = Date().addingTimeInterval(5)
-        typing[peer] = until
+        typing[chat] = (user, until)
         Task {
             try? await Task.sleep(for: .seconds(5))
-            if typing[peer] == until { typing[peer] = nil }
+            if typing[chat]?.until == until { typing[chat] = nil }
         }
     }
 
