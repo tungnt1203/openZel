@@ -131,8 +131,14 @@ final class AppModel {
     /// Có tin mới khi đang dùng app khác: kêu và nảy biểu tượng, trừ hội thoại đã tắt thông báo.
     private func alert(old: [Chat], new: [Chat]) {
         guard !NSApp.isActive else { return }
+        let mine = [session?.me.display_name ?? "", Mentions.everyone]
         let arrived = new.contains { chat in
-            chat.muted != true && (chat.unread ?? 0) > (old.first { $0.id == chat.id }?.unread ?? 0)
+            let unread = (chat.unread ?? 0) - (old.first { $0.id == chat.id }?.unread ?? 0)
+            guard unread > 0 else { return false }
+            // Được nhắc tên thì báo cả khi đã tắt thông báo.
+            return chat.muted != true || chat.isGroup && chat.lines.suffix(unread).contains {
+                !Mentions.ranges(in: $0.text, names: mine).isEmpty
+            }
         }
         guard arrived else { return }
         NSSound(named: "Ping")?.play()

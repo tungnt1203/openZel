@@ -294,6 +294,12 @@ struct ChatView: View {
     private var replying: ChatLine? {
         chat?.lines.first { $0.id == replyingId && $0.kind != .notice && $0.recalled != true }
     }
+    /// Tên nhắc được trong nhóm, trừ mình.
+    private var mentionNames: [String] {
+        guard let members = chat?.members else { return [] }
+        return [Mentions.everyone] + members.filter { $0.id != model.session?.me.id }.map(\.display_name)
+    }
+    private var suggestions: [String] { Mentions.suggestions(for: draft, names: mentionNames) }
     private var isBlocked: Bool { model.blocked.contains { $0.id == peer.id } }
 
     var body: some View {
@@ -317,6 +323,8 @@ struct ChatView: View {
                 .padding(8)
                 .background(Color.orange.opacity(0.25))
             }
+            ScrollViewReader { proxy in
+            if let chat, !chat.pinnedLines.isEmpty { pinBar(chat, proxy) }
             ScrollView {
                 LazyVStack(spacing: 2) {
                     if (chat?.lines.count ?? 0) > shown {
@@ -342,6 +350,20 @@ struct ChatView: View {
                 .padding()
             }
             .defaultScrollAnchor(.bottom)
+            }
+            if !suggestions.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack {
+                        ForEach(suggestions, id: \.self) { name in
+                            Button("@\(name)") {
+                                draft = Mentions.complete(draft, with: name)
+                                typingFocused = true
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 12).padding(.top, 6)
+                }
+            }
             if model.typing[peer.id] != nil {
                 Text("\(peer.display_name) đang gõ…")
                     .font(.caption).foregroundStyle(.secondary)
@@ -498,7 +520,7 @@ struct ChatView: View {
         } else {
             VStack(alignment: .leading, spacing: 4) {
                 if let quote = line.reply { quoteView(quote) }
-                Text(line.text)
+                Text(highlighted(line.text))
                     .italic(line.recalled == true)
                     .foregroundStyle(line.recalled == true ? .secondary : .primary)
             }
@@ -506,6 +528,51 @@ struct ChatView: View {
             .background(line.kind == .mine ? Color.blue.opacity(0.22) : Color.gray.opacity(0.2))
             .clipShape(RoundedRectangle(cornerRadius: 12))
         }
+    }
+
+    /// Tô đậm các đoạn `@Tên` trong nhóm.
+    private func highlighted(_ text: String) -> AttributedString {
+        var result = AttributedString(text)
+        guard let members = chat?.members else { return result }
+        let names = [Mentions.everyone] + members.map(\.display_name)
+        for found in Mentions.ranges(in: text, names: names) {
+            guard let range = Range(found.range, in: result) else { continue }
+            result[range].foregroundColor = .blue
+            result[range].font = .body.bold()
+        }
+        return result
+    }
+
+    private func pinBar(_ chat: Chat, _ proxy: ScrollViewProxy) -> some View {
+        VStack(spacing: 4) {
+            ForEach(chat.pinnedLines.reversed()) { line in
+                HStack {
+                    Image(systemName: "pin.fill").foregroundStyle(.orange)
+                    Button {
+                        // Tin cũ có thể chưa được nạp vào khung.
+                        if let index = chat.lines.firstIndex(of: line) {
+                            shown = max(shown, chat.lines.count - index)
+                        }
+                        DispatchQueue.main.async { proxy.scrollTo(line, anchor: .center) }
+                    } label: {
+                        Text(line.text).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    if chat.left != true && !chat.pending {
+                        Button { pin(line, false) } label: { Image(systemName: "xmark") }
+                            .buttonStyle(.plain)
+                            .help("Bỏ ghim")
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(.quaternary)
+    }
+
+    private func pin(_ line: ChatLine, _ on: Bool) {
+        model.perform { try await model.session?.pin(line.id, on: on, peer: peer) }
     }
 
     private func quoteView(_ quote: Quote) -> some View {
@@ -545,6 +612,10 @@ struct ChatView: View {
                     }
                     if current != nil { Button("Bỏ cảm xúc") { react("", line) } }
                 }
+            }
+            if chat?.pending == false && !isBlocked {
+                let pinned = chat?.pins?.contains(line.id) == true
+                Button(pinned ? "Bỏ ghim tin" : "Ghim tin") { pin(line, !pinned) }
             }
             Button("Chuyển tiếp…") { forwarding = line }
         }

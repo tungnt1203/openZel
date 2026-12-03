@@ -455,6 +455,36 @@ try await c.sendFile(secret, name: "nhom.txt", to: group)
 await eventually("B nhan file nhom") { await lastFile(b, group.id)?.name == "nhom.txt" }
 check(try await b.fileData(await lastFile(b, group.id)!) == secret, "B tai duoc file nhom")
 
+// Ghim tin chung trong nhom, toi da 3.
+func pins(_ session: Session) async -> [String] { await chat(session, group.id)?.pinnedLines.map(\.text) ?? [] }
+try await b.pin(fromA.id, on: true, peer: group)
+check(await pins(b) == [fromA.text], "may ghim thay tin ghim")
+await eventually("nguoi khac thay tin ghim") {
+    let one = await pins(a)
+    let two = await pins(c)
+    return one == [fromA.text] && two == [fromA.text]
+}
+check(await chat(a, group.id)?.lines.last?.text == "Binh đã ghim một tin nhắn", "co thong bao ghim")
+try await b.pin(fromA.id, on: false, peer: group)
+await eventually("bo ghim") { await pins(a) == [] }
+for text in ["g1", "g2", "g3", "g4"] {
+    try await a.send(text, to: group)
+    try await a.pin(await chat(a, group.id)!.lines.last { $0.text == text }!.id, on: true, peer: group)
+}
+check(await pins(a) == ["g2", "g3", "g4"], "chi giu 3 tin ghim moi nhat")
+try await a.recall(await chat(a, group.id)!.lines.last { $0.text == "g4" }!.id, peer: group)
+await eventually("thu hoi thi het ghim") { await pins(b) == ["g2", "g3"] }
+
+// Nhac ten.
+let names = ["An", "An Nhien", "Binh"]
+check(Mentions.ranges(in: "@An Nhien oi @An, @Andy a@b", names: names).map(\.name).sorted() == ["An", "An Nhien"],
+      "nhan dung ten duoc nhac")
+check(Mentions.suggestions(for: "chao @bi", names: names) == ["Binh"], "goi y theo chu dang go")
+check(Mentions.suggestions(for: "mail@b", names: names).isEmpty, "email khong phai nhac ten")
+check(Mentions.complete("chao @bi", with: "Binh") == "chao @Binh ", "dien ten")
+check(Mentions.suggestions(for: "chao @Binh ", names: names).isEmpty, "chon xong thi thoi goi y")
+check(Content(decoding: try Content.pin(target: "1", on: false).encoded()) == .pin(target: "1", on: false), "doc lai tin ghim")
+
 try await a.renameGroup(group.id, to: "Ten moi")
 await eventually("B thay ten moi") { await chat(b, group.id)?.peer.display_name == "Ten moi" }
 try await a.removeMember(c.me.id, from: group.id)

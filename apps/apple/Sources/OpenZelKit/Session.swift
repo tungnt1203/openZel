@@ -67,6 +67,8 @@ private struct ServerFrame: Decodable {
     let code: String?
 }
 
+let maxPins = 3
+
 /// Một tài khoản đang đăng nhập.
 public final class Session: @unchecked Sendable {
     public let me: User
@@ -645,9 +647,23 @@ public final class Session: @unchecked Sendable {
             lines[index].reply = nil
             lines[index].reactions = nil
             lines[index].recalled = true
+            data.chats[peerId]?.pins?.removeAll { $0 == target }
             for other in lines.indices where lines[other].reply?.id == target {
                 lines[other].reply?.text = recalledText
             }
+        case .pin(let target, let on):
+            guard lines.contains(where: { $0.id == target && $0.kind != .notice && $0.recalled != true })
+            else { return }
+            var pins = data.chats[peerId]?.pins ?? []
+            if pins.contains(target) == on { return }
+            pins.removeAll { $0 == target }
+            if on { pins.append(target) }
+            data.chats[peerId]?.pins = Array(pins.suffix(maxPins))
+            let name = sender == me.id ? "Bạn"
+                : data.chats[peerId]?.name(of: sender) ?? data.chats[peerId]?.peer.display_name ?? ""
+            let seq = data.chats[peerId]?.lastSeq ?? 0
+            notice(peerId, "\(name) \(on ? "đã ghim" : "đã bỏ ghim") một tin nhắn", seq: seq)
+            return
         default:
             return
         }
@@ -783,6 +799,11 @@ public final class Session: @unchecked Sendable {
         try await send(.recall(target: lineId), to: peer)
     }
 
+    /// Ghim cho cả hội thoại, tối đa `maxPins` tin.
+    public func pin(_ lineId: String, on: Bool, peer: User) async throws {
+        try await send(.pin(target: lineId, on: on), to: peer)
+    }
+
     private func send(_ content: Content, to peer: User) async throws {
         try await queue.run { [self] in
             if data.chats[peer.id] == nil { data.chats[peer.id] = Chat(peer: peer) }
@@ -799,6 +820,7 @@ public final class Session: @unchecked Sendable {
             // Tin còn chờ gửi thì không xoá, vì nó vẫn sẽ được gửi đi.
             guard !data.outbox.contains(where: { $0.clientMsgId == lineId }) else { return }
             data.chats[peerId]?.lines.removeAll { $0.id == lineId && $0.kind != .notice }
+            data.chats[peerId]?.pins?.removeAll { $0 == lineId }
             try save()
         }
     }
