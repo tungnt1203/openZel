@@ -10,10 +10,13 @@ cargo test
 Cần server đang chạy.
 ```sh
 apps/apple/build.sh                      # build lõi Rust, sinh binding, build app
-apps/apple/.build/debug/OpenZel          # mở app (mở hai lần để thử hai tài khoản)
+open apps/apple/.build/OpenZel.app       # mở app; có banner thông báo và tin nhắn thoại
+apps/apple/.build/debug/OpenZel          # chạy không đóng gói (mở hai lần để thử hai tài khoản)
 apps/apple/.build/debug/openzel-e2e      # kiểm thử đầu cuối bằng hai client
 ```
 Bản debug lưu dữ liệu và khoá mã hoá trong `upload/` (không dùng Keychain, không đưa lên git). Bản release dùng Keychain và `~/Library/Application Support/openZel`.
+
+Cửa sổ thứ hai bản đóng gói: `open -n apps/apple/.build/OpenZel.app`. Chạy không đóng gói thì không có banner và không ghi âm được. App chỉ được ký tạm để chạy trên máy build.
 
 Thử một tài khoản trên hai "thiết bị" ở cùng máy: mở cửa sổ thứ hai với `OPENZEL_DATA_DIR=/tmp/openzel-2`.
 

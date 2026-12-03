@@ -294,6 +294,16 @@ do {
     check((try? tampered.load()) == nil, "phat hien dong bi trao")
 }
 
+// Ten file cua tin nhan thoai.
+do {
+    func voice(_ name: String) -> Int? {
+        FileRef(id: "x", key: Data(), sha256: Data(), name: name, size: 1).voiceSeconds
+    }
+    check(voice(FileRef.voiceName(seconds: 75)) == 75, "nhan ra tin nhan thoai")
+    check(voice("nhac.m4a") == nil && voice("tin-nhan-thoai-xs.m4a") == nil && voice("tin-nhan-thoai--3s.m4a") == nil,
+          "file khac khong phai tin thoai")
+}
+
 // Gio, ngay va gop tin.
 do {
     var calendar = Calendar(identifier: .gregorian)

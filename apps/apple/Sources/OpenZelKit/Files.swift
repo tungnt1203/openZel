@@ -14,6 +14,16 @@ public struct FileRef: Codable, Hashable, Sendable {
     public var isImage: Bool {
         UTType(filenameExtension: (name as NSString).pathExtension)?.conforms(to: .image) == true
     }
+
+    /// Tin nhắn thoại là file âm thanh đặt tên theo mẫu, kèm số giây.
+    private static let voicePrefix = "tin-nhan-thoai-"
+
+    public static func voiceName(seconds: Int) -> String { "\(voicePrefix)\(seconds)s.m4a" }
+
+    public var voiceSeconds: Int? {
+        guard name.hasPrefix(Self.voicePrefix), name.hasSuffix("s.m4a") else { return nil }
+        return Int(name.dropFirst(Self.voicePrefix.count).dropLast("s.m4a".count)).flatMap { $0 > 0 ? $0 : nil }
+    }
 }
 
 public let maxFileSize = 25 * 1024 * 1024
