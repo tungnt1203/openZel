@@ -248,7 +248,9 @@ struct MainView: View {
 
     private func preview(_ line: ChatLine?, in chat: Chat) -> String {
         guard let line else { return "Chưa có tin nhắn" }
-        let text = line.file.map { $0.isImage ? "[Hình ảnh]" : "[File] \($0.name)" } ?? line.text
+        let text = line.file.map {
+            $0.voiceSeconds != nil ? "[Tin nhắn thoại]" : $0.isImage ? "[Hình ảnh]" : "[File] \($0.name)"
+        } ?? line.text
         if line.kind == .mine { return "Bạn: \(text)" }
         guard let sender = line.sender, let name = chat.name(of: sender) else { return text }
         return "\(name): \(text)"
@@ -286,6 +288,7 @@ struct ChatView: View {
     @State private var replyingId: String?
     @State private var forwarding: ChatLine?
     @State private var showingGroup = false
+    @State private var recorder = VoiceRecorder()
     @FocusState private var typingFocused: Bool
     @Environment(\.controlActiveState) private var windowState
 
@@ -390,9 +393,27 @@ struct ChatView: View {
             if chat?.left == true {
                 Text("Bạn không còn trong nhóm này").foregroundStyle(.secondary).padding(8)
             }
+            if let started = recorder.started {
+                HStack {
+                    Image(systemName: "record.circle").foregroundStyle(.red)
+                    Text("Đang ghi âm")
+                    Text(started, style: .timer).monospacedDigit()
+                    Spacer()
+                    Button("Huỷ") { _ = recorder.stop(keep: false) }
+                    Button("Gửi") {
+                        if let voice = recorder.stop(keep: true) {
+                            model.sendVoice(voice.data, name: voice.name, to: peer)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12).padding(.top, 6)
+            }
             HStack {
                 Button { pickingFile = true } label: { Image(systemName: "paperclip") }
                     .help("Gửi ảnh hoặc file")
+                Button { model.perform { try await recorder.start() } } label: { Image(systemName: "mic") }
+                    .help("Ghi tin nhắn thoại")
+                    .disabled(recorder.started != nil)
                 TextField("Nhắn tin", text: $draft)
                     .focused($typingFocused)
                     .onSubmit(send)
@@ -405,6 +426,8 @@ struct ChatView: View {
             .disabled(chat?.left == true)
         }
         .navigationTitle(peer.display_name)
+        // Đổi hội thoại thì bỏ bản đang ghi.
+        .onDisappear { _ = recorder.stop(keep: false) }
         .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.item]) { result in
             if case .success(let url) = result { model.sendFile(url, to: peer) }
         }
@@ -515,7 +538,9 @@ struct ChatView: View {
     }
 
     @ViewBuilder private func content(_ line: ChatLine) -> some View {
-        if let file = line.file {
+        if let file = line.file, let seconds = file.voiceSeconds {
+            VoiceBubble(model: model, file: file, seconds: seconds)
+        } else if let file = line.file {
             FileBubble(model: model, file: file)
         } else {
             VStack(alignment: .leading, spacing: 4) {
@@ -823,6 +848,34 @@ struct ForwardSheet: View {
         }
         .padding(20)
         .frame(width: 360)
+    }
+}
+
+struct VoiceBubble: View {
+    let model: AppModel
+    let file: FileRef
+    let seconds: Int
+    @State private var player = VoicePlayer()
+
+    var body: some View {
+        Button {
+            model.perform {
+                if player.playing { return player.stop() }
+                guard let data = try await model.session?.fileData(file) else { return }
+                try player.toggle(data)
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: player.playing ? "stop.circle.fill" : "play.circle.fill").font(.title2)
+                Image(systemName: "waveform")
+                Text(String(format: "%d:%02d", seconds / 60, seconds % 60)).monospacedDigit()
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(Color.blue.opacity(0.18), in: RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Tin nhắn thoại \(seconds) giây")
+        .onDisappear { player.stop() }
     }
 }
 

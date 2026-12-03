@@ -26,6 +26,7 @@ final class AppModel {
     }
     private var lastTypingSent = Date.distantPast
     private var poller: Task<Void, Never>?
+    private let notifications = Notifications()
 
     private let server = URL(string: ProcessInfo.processInfo.environment["OPENZEL_URL"] ?? "http://127.0.0.1:8080")!
     private var directory: URL {
@@ -84,6 +85,7 @@ final class AppModel {
             "image_metadata": "Không xoá được thông tin trong ảnh nên chưa gửi",
             "invalid_group_name": "Tên nhóm cần 1 đến 50 ký tự",
             "invalid_members": "Nhóm cần từ 2 đến 50 người",
+            "no_microphone": "Không dùng được micro. Mở app từ OpenZel.app và cho phép trong Cài đặt hệ thống",
             "already_open": "Tài khoản này đang mở ở một cửa sổ khác trên máy",
         ][code] ?? "Lỗi: \(code)"
     }
@@ -121,6 +123,11 @@ final class AppModel {
                 Task { @MainActor in self?.showTyping(peer) }
             }
             session.sendsReadReceipts = sendsReadReceipts
+            notifications.onOpen = { [weak self] id in
+                guard let self else { return }
+                self.selected = self.chats.first { $0.id == id }?.peer ?? self.selected
+            }
+            notifications.start()
             self.session = session
             chats = await session.chats()
             updateBadge()
@@ -132,7 +139,7 @@ final class AppModel {
     private func alert(old: [Chat], new: [Chat]) {
         guard !NSApp.isActive else { return }
         let mine = [session?.me.display_name ?? "", Mentions.everyone]
-        let arrived = new.contains { chat in
+        let arrived = new.filter { chat in
             let unread = (chat.unread ?? 0) - (old.first { $0.id == chat.id }?.unread ?? 0)
             guard unread > 0 else { return false }
             // Được nhắc tên thì báo cả khi đã tắt thông báo.
@@ -140,7 +147,8 @@ final class AppModel {
                 !Mentions.ranges(in: $0.text, names: mine).isEmpty
             }
         }
-        guard arrived else { return }
+        guard !arrived.isEmpty else { return }
+        for chat in arrived { notifications.show(chatId: chat.id, title: chat.peer.display_name) }
         NSSound(named: "Ping")?.play()
         NSApp.requestUserAttention(.informationalRequest)
     }
@@ -170,6 +178,14 @@ final class AppModel {
         Task {
             try? await Task.sleep(for: .seconds(5))
             if typing[peer] == until { typing[peer] = nil }
+        }
+    }
+
+    func sendVoice(_ data: Data, name: String, to peer: User) {
+        perform { [self] in
+            uploading += 1
+            defer { uploading -= 1 }
+            try await session?.sendFile(data, name: name, to: peer)
         }
     }
 

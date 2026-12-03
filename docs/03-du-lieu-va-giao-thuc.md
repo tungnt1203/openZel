@@ -152,6 +152,7 @@ App mã hoá file bằng AES-256-GCM với khoá ngẫu nhiên (dạng nonce, b�
 - Chỉ tải lên được khi người nhận đã chấp nhận cuộc chat (`not_accepted`)
 - Server biết ai gửi, cho hội thoại nào, kích thước và lúc nào
 - Server giữ không thời hạn, trong thư mục `OPENZEL_FILES_DIR`. Chưa dọn file không được tin nào dùng
+- Tin nhắn thoại là file AAC tên `tin-nhan-thoai-<số giây>s.m4a`, tối đa 5 phút. App bản trước hiện như file thường
 - App kiểm tra mã băm trước khi giải mã, chỉ nhận `id` dạng UUID
 - Ảnh tĩnh được ghi lại để bỏ vị trí và thông tin kèm theo. Video và file khác gửi nguyên
 
