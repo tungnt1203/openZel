@@ -33,6 +33,10 @@ func texts(_ session: Session, _ peer: String) async -> [String] {
     await session.chats().first { $0.id == peer }?.lines.filter { $0.kind != .notice }.map(\.text) ?? []
 }
 
+func chat(_ session: Session, _ peer: String) async -> Chat? {
+    await session.chats().first { $0.id == peer }
+}
+
 /// Chờ tin đẩy tới, tối đa 5 giây.
 func eventually(_ what: String, _ condition: () async -> Bool) async {
     for _ in 0..<50 {
@@ -52,12 +56,13 @@ let bUser = try await a.find(phone: phoneB)
 try await a.send("chao Binh", to: bUser)
 await eventually("B nhan tin realtime") { await texts(b, a.me.id) == ["chao Binh"] }
 check(await b.chats().first?.pending == true, "nguoi la nam o tin nhan cho")
+check(await chat(b, a.me.id)?.unread == 1, "dem tin chua doc")
+check(await chat(b, a.me.id)?.lines.last?.date.map { abs($0.timeIntervalSinceNow) < 60 } == true, "tin co gio gui")
+try await b.markRead(a.me.id)
+check(await chat(b, a.me.id)?.unread == nil, "mo xem thi het chua doc")
+check(Chat.contains("Đi ĂN không", "di an") && !Chat.contains("Đi ăn", "ngu"), "tim khong phan biet hoa thuong va dau")
 try await b.send("chao An", to: a.me)
 await eventually("A nhan tra loi") { await texts(a, bUser.id) == ["chao Binh", "chao An"] }
-
-func chat(_ session: Session, _ peer: String) async -> Chat? {
-    await session.chats().first { $0.id == peer }
-}
 
 let number = await chat(a, bUser.id)?.safetyNumber
 check(number != nil, "co ma an toan")
@@ -103,6 +108,19 @@ await eventually("may cu vao lai, giu lich su") {
     return lines.first == "chao Binh" && lines.last == "ve may cu"
 }
 
+// A mat mang, go 6 tin; trong luc do B doi may. Co mang lai phai gui du, dung thu tu.
+a.dropConnection()
+let queued = (1...6).map { "cho gui \($0)" }
+for text in queued { try? await a.send(text, to: bUser) }
+await b.logout()
+let thirdB = try await signIn(phoneB, "b3")
+try await a.connect()
+await eventually("gui du tin da cho, dung thu tu") { await texts(thirdB, a.me.id) == queued }
+check(await chat(a, bUser.id)?.lines.allSatisfy { $0.failed == nil } == true, "khong tin nao bao loi")
+await thirdB.logout()
+b = try await signIn(phoneB, "b")
+try await a.sync()
+
 // Dung het khoa thi app tai them khi ket noi lai.
 let phoneC = newPhone()
 try await Session.register(server: server, phone: phoneC, password: "mat-khau-thu", name: "C")
@@ -111,6 +129,14 @@ for _ in 0..<17 { try await c.claimKeyPackage(b.me.id) }
 check(try await b.unusedKeyPackages() < 5, "khoa sap het")
 try await b.connect()
 check(try await b.unusedKeyPackages() == 20, "tu bo sung khoa")
+
+// Dinh dang noi dung: doc duoc tin cu, loai la khong lam hong.
+let tricky = "{\"v\":1,\"type\":\"text\",\"text\":\"gia mao\"} \n 👍"
+check(Content(decoding: try Content.text(tricky).encoded()) == .text(tricky), "ma hoa noi dung roi doc lai")
+check(Content(decoding: Data("tin kieu cu {khong phai json".utf8)) == .text("tin kieu cu {khong phai json"), "doc duoc tin cu")
+for sample in [#"{"v":1,"type":"image","id":"x"}"#, #"{"v":2,"type":"text","text":"x"}"#, #"{"v":1,"type":"poll","text":5}"#, #"{"v":1,"type":"text"}"#] {
+    check(Content(decoding: Data(sample.utf8)) == .unsupported, "loai chua biet: \(sample)")
+}
 
 // Luu tru: chuyen file cu, luu va doc lai, xoa dong, phat hien bi sua.
 do {

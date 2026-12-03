@@ -24,6 +24,11 @@ struct RemoteMessage: Codable {
     let client_msg_id: String
     let kind: String
     let ciphertext: Data
+    let created_at: String
+
+    var date: Date? {
+        try? Date(created_at, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+    }
 }
 
 /// Mã lỗi do server trả, hoặc `offline`.

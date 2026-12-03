@@ -11,6 +11,8 @@ public struct ChatLine: Codable, Identifiable, Hashable {
     /// `nil` khi tin của mình chưa được server xác nhận.
     public var seq: Int?
     public var failed: String?
+    /// Giờ server nhận tin; tin đang gửi dùng giờ của máy. Dữ liệu cũ không có.
+    public var date: Date?
 }
 
 public struct Chat: Codable, Identifiable, Hashable {
@@ -24,7 +26,24 @@ public struct Chat: Codable, Identifiable, Hashable {
     public var safetyNumber: String?
     public var verifiedNumber: String?
     public var keyChanged: Bool { verifiedNumber != nil && verifiedNumber != safetyNumber }
+    /// Số tin đến chưa mở xem. Optional để đọc được dữ liệu của bản trước.
+    public var unread: Int?
+    public var lastActivity: Date { lines.last { $0.date != nil }?.date ?? .distantPast }
     public var id: String { peer.id }
+
+    /// Các dòng chứa `query`, không phân biệt hoa thường và dấu tiếng Việt.
+    public func matches(_ query: String) -> [ChatLine] {
+        lines.filter { $0.kind != .notice && Chat.contains($0.text, query) }
+    }
+
+    public static func contains(_ text: String, _ query: String) -> Bool {
+        // `đ` không phải chữ có dấu theo Unicode nên phải đổi riêng.
+        func plain(_ s: String) -> String {
+            s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+                .replacingOccurrences(of: "đ", with: "d")
+        }
+        return plain(text).contains(plain(query))
+    }
 }
 
 struct Outgoing: Codable, Equatable {

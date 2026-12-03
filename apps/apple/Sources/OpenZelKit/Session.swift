@@ -203,6 +203,14 @@ public final class Session: @unchecked Sendable {
         }
     }
 
+    public func markRead(_ peerId: String) async throws {
+        try await queue.run { [self] in
+            guard data.chats[peerId]?.unread != nil else { return }
+            data.chats[peerId]?.unread = nil
+            try save()
+        }
+    }
+
     // MARK: - Kết nối và đồng bộ
 
     /// Mở WebSocket trước, rồi đồng bộ, rồi gửi lại tin còn trong hàng đợi.
@@ -225,6 +233,12 @@ public final class Session: @unchecked Sendable {
             try await replenishKeyPackages()
             try await flush()
         }
+    }
+
+    /// Giả lập mất mạng khi kiểm thử.
+    func dropConnection() {
+        listener?.cancel()
+        socket?.cancel()
     }
 
     public var isConnected: Bool { socket?.state == .running && socket?.closeCode == .invalid }
@@ -256,7 +270,10 @@ public final class Session: @unchecked Sendable {
     }
 
     private func sorted() -> [Chat] {
-        data.chats.values.sorted { ($0.peer.display_name, $0.id) < ($1.peer.display_name, $1.id) }
+        data.chats.values.sorted {
+            if $0.lastActivity != $1.lastActivity { return $0.lastActivity > $1.lastActivity }
+            return ($0.peer.display_name, $0.id) < ($1.peer.display_name, $1.id)
+        }
     }
 
     private func save() throws {
@@ -330,7 +347,9 @@ public final class Session: @unchecked Sendable {
                case .application(let plaintext)? = try? device.process(conversationId: group, message: message.ciphertext) {
                 data.chats[peerId]?.lines.append(ChatLine(
                     id: message.client_msg_id, kind: .theirs,
-                    text: String(decoding: plaintext, as: UTF8.self), seq: message.seq))
+                    text: Content(decoding: plaintext).display, seq: message.seq, date: message.date))
+                let unread = data.chats[peerId]?.unread ?? 0
+                data.chats[peerId]?.unread = unread + 1
             } else {
                 notice(peerId, "Có tin không đọc được trên thiết bị này", seq: message.seq)
             }
@@ -420,13 +439,17 @@ public final class Session: @unchecked Sendable {
 
     /// Mã hoá và lưu vào máy trước khi gửi: máy gửi không giải mã lại được tin của mình.
     private func enqueue(_ text: String, peerId: String, id: String) throws {
+        try append(text, peerId: peerId, id: id)
+        try save()
+    }
+
+    private func append(_ text: String, peerId: String, id: String) throws {
         let group = groupId(peerId)
-        let ciphertext = try device.encrypt(conversationId: group, plaintext: Data(text.utf8))
+        let ciphertext = try device.encrypt(conversationId: group, plaintext: try Content.text(text).encoded())
         data.outbox.append(Outgoing(
             peerId: peerId, clientMsgId: id,
             epoch: try device.epoch(conversationId: group), ciphertext: ciphertext))
-        data.chats[peerId]?.lines.append(ChatLine(id: id, kind: .mine, text: text))
-        try save()
+        data.chats[peerId]?.lines.append(ChatLine(id: id, kind: .mine, text: text, date: Date()))
     }
 
     private func flush() async throws {
@@ -442,18 +465,36 @@ public final class Session: @unchecked Sendable {
             } catch let error as APIError {
                 // Mất mạng hoặc quá nhanh: giữ nguyên bản mã, gửi lại sau.
                 if error.code == "offline" || error.code == "too_many_requests" { throw error }
-                data.outbox.removeFirst()
-                if error.code == "stale_epoch", retries < 3, let line,
-                   let text = data.chats[item.peerId]?.lines[line].text {
+                if error.code == "stale_epoch", retries < 3 {
                     retries += 1
-                    data.chats[item.peerId]?.lines.remove(at: line)
+                    // Tin cũ vẫn nằm trong hàng đợi nếu đồng bộ lỗi.
                     try await syncLocked()
-                    try enqueue(text, peerId: item.peerId, id: newId())
+                    try reencrypt(item.peerId)
                     continue
                 }
+                data.outbox.removeFirst()
                 if let line { data.chats[item.peerId]?.lines[line].failed = error.code }
             }
+            retries = 0
             try save()
         }
+    }
+
+    /// Khoá nhóm đã đổi: mọi tin đang chờ của người này đều cũ. Mã hoá lại cả loạt
+    /// với id mới, giữ nguyên thứ tự. Server chưa nhận tin nào trong số này.
+    private func reencrypt(_ peerId: String) throws {
+        // Chưa vào được nhóm thì để nguyên hàng đợi, lần kết nối sau thử lại.
+        guard data.chats[peerId]?.joined == true else { throw APIError("not_joined") }
+        let stale = data.outbox.filter { $0.peerId == peerId }
+        data.outbox.removeAll { $0.peerId == peerId }
+        let texts = stale.compactMap { item in
+            data.chats[peerId]?.lines.first { $0.kind == .mine && $0.id == item.clientMsgId }?.text
+        }
+        let ids = Set(stale.map(\.clientMsgId))
+        // Đưa xuống cuối, sau các thông báo vừa đồng bộ về.
+        data.chats[peerId]?.lines.removeAll { $0.kind == .mine && ids.contains($0.id) }
+        for text in texts { try append(text, peerId: peerId, id: newId()) }
+        // Ghi một lần, để tắt app giữa chừng không mất tin nào.
+        try save()
     }
 }

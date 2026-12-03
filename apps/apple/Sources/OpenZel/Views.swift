@@ -33,6 +33,13 @@ struct LoginView: View {
 struct MainView: View {
     @Bindable var model: AppModel
     @State private var phone = ""
+    @State private var query = ""
+
+    private var found: [Chat] {
+        query.isEmpty ? model.chats : model.chats.filter {
+            Chat.contains($0.peer.display_name, query) || !$0.matches(query).isEmpty
+        }
+    }
 
     var body: some View {
         NavigationSplitView {
@@ -42,13 +49,14 @@ struct MainView: View {
                         model.perform { model.selected = try await model.session?.find(phone: phone) }
                     }
                 }
-                chatSection("Tin nhắn", model.chats.filter { !$0.pending })
-                chatSection("Tin nhắn chờ", model.chats.filter(\.pending))
+                chatSection("Tin nhắn", found.filter { !$0.pending })
+                chatSection("Tin nhắn chờ", found.filter(\.pending))
                 userSection("Lời mời kết bạn", model.friends.incoming)
                 userSection("Bạn bè", model.friends.friends)
                 userSection("Đã mời", model.friends.outgoing)
                 userSection("Đã chặn", model.blocked)
             }
+            .searchable(text: $query, placement: .sidebar, prompt: "Tìm trong tin nhắn")
             .navigationSplitViewColumnWidth(min: 220, ideal: 260)
             .safeAreaInset(edge: .bottom) {
                 VStack(alignment: .leading) {
@@ -75,9 +83,21 @@ struct MainView: View {
         if !chats.isEmpty {
             Section(title) {
                 ForEach(chats) { chat in
-                    VStack(alignment: .leading) {
-                        Text(chat.peer.display_name)
-                        Text(chat.lines.last?.text ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(chat.peer.display_name).bold(chat.unread != nil)
+                            // Khi đang tìm thì hiện tin khớp mới nhất.
+                            Text((query.isEmpty ? chat.lines.last : chat.matches(query).last)?.text ?? "")
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer()
+                        if let unread = chat.unread {
+                            Text("\(unread)")
+                                .font(.caption2.bold())
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(Color.accentColor, in: Capsule())
+                                .foregroundStyle(.white)
+                        }
                     }
                     .tag(chat.peer)
                 }
@@ -102,6 +122,8 @@ struct ChatView: View {
     let peer: User
     @State private var draft = ""
     @State private var showingNumber = false
+    @State private var shown = 50
+    @Environment(\.controlActiveState) private var windowState
 
     private var chat: Chat? { model.chats.first { $0.id == peer.id } }
     private var isBlocked: Bool { model.blocked.contains { $0.id == peer.id } }
@@ -129,7 +151,10 @@ struct ChatView: View {
             }
             ScrollView {
                 LazyVStack(spacing: 6) {
-                    ForEach(chat?.lines ?? []) { line in bubble(line) }
+                    if (chat?.lines.count ?? 0) > shown {
+                        Button("Xem tin cũ hơn") { shown += 50 }.buttonStyle(.link)
+                    }
+                    ForEach(Array((chat?.lines ?? []).suffix(shown))) { line in bubble(line) }
                 }
                 .padding()
             }
@@ -141,6 +166,9 @@ struct ChatView: View {
             .padding(8)
         }
         .navigationTitle(peer.display_name)
+        // Chỉ tính là đã đọc khi cửa sổ đang được dùng.
+        .onChange(of: chat?.unread, initial: true) { markRead() }
+        .onChange(of: windowState) { markRead() }
         .toolbar {
             if chat?.safetyNumber != nil {
                 Button("Mã an toàn") { showingNumber = true }
@@ -205,6 +233,12 @@ struct ChatView: View {
                         .background(line.kind == .mine ? Color.accentColor.opacity(0.25) : Color.gray.opacity(0.2))
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
+                if let date = line.date, line.kind != .notice {
+                    Text(date, format: Calendar.current.isDateInToday(date)
+                        ? .dateTime.hour().minute()
+                        : .dateTime.day().month().hour().minute())
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
                 if let failed = line.failed {
                     Text(AppModel.describe(APIError(failed))).font(.caption2).foregroundStyle(.red)
                 } else if line.kind == .mine && line.seq == nil {
@@ -213,6 +247,11 @@ struct ChatView: View {
             }
             if line.kind != .mine { Spacer(minLength: 40) }
         }
+    }
+
+    private func markRead() {
+        guard windowState != .inactive, chat?.unread != nil else { return }
+        model.perform { try await model.session?.markRead(peer.id) }
     }
 
     private func act(_ work: @escaping (Session) async throws -> Void) {

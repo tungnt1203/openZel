@@ -76,6 +76,17 @@ Mã lỗi khác: `no_group` (chưa có welcome), `pending_limit` (đã gửi 5 t
 - `PUT /devices/current` phải gọi sau mỗi lần đăng nhập. Khoá khác khoá đang dùng nghĩa là máy mới: trả `201`, và app phải tạo khoá mới rồi vào lại các hội thoại. Cùng khoá thì trả `204`
 - Lỗi `not_ready` khi lấy KeyPackage: người nhận chưa sẵn sàng. `no_device`: phiên chưa đăng ký thiết bị
 
+## Nội dung tin
+Bản rõ của tin `application`, nằm trong phần mã hoá, là JSON:
+
+```json
+{"v":1,"type":"text","text":"..."}
+```
+
+- Bản rõ không có `v` và `type` được hiểu là chữ trần (tin của bản app đầu)
+- `v` hoặc `type` chưa biết: app hiện "cần phiên bản mới hơn" và đồng bộ tiếp
+- App bản đầu không hiểu định dạng này, sẽ hiện nguyên JSON
+
 ## Đồng bộ lại
 Mở WebSocket trước và giữ tạm tin đến, sau đó gọi GET /conversations, tải phần thiếu bằng `after`, rồi gộp và loại trùng theo (conversation_id, seq).
 
