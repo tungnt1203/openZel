@@ -93,6 +93,24 @@ Bản rõ của tin `application`, nằm trong phần mã hoá, là JSON:
 - `v` hoặc `type` chưa biết: app hiện "cần phiên bản mới hơn" và đồng bộ tiếp
 - App bản đầu không hiểu định dạng này, sẽ hiện nguyên JSON
 
+## Trả lời, cảm xúc, thu hồi
+`<id>` là `client_msg_id` của tin đích. Đều là tin `application`, server không phân biệt được.
+
+```json
+{"v":1,"type":"text","text":"...","reply":{"id":"<id>","from":"<user_id>","text":"<tối đa 100 ký tự>"}}
+{"v":1,"type":"react","target":"<id>","emoji":"❤️"}
+{"v":1,"type":"recall","target":"<id>"}
+```
+
+- Mỗi người một cảm xúc trên một tin; `emoji` rỗng là bỏ
+- Chỉ người gửi tin gốc thu hồi được, app nhận phải kiểm tra. Không giới hạn thời gian
+- Thu hồi là nhờ app bên kia ẩn đi, không bảo đảm đã xoá. File đã tải lên vẫn còn trên server
+- Cảm xúc và thu hồi tính vào hạn mức gửi tin và giới hạn tin chờ. Chỉ áp dụng ở máy gửi sau khi server xác nhận
+- Thiết bị không có tin đích thì bỏ qua. App chưa cập nhật hiện "cần phiên bản mới hơn"
+- Chuyển tiếp là gửi tin mới; file được tải lên lại
+
+Ghim, tắt thông báo và "xoá ở máy này" chỉ lưu trên thiết bị, chưa đồng bộ giữa các thiết bị.
+
 ## Đã xem và đang gõ
 **Đã xem:** tin `kind` = `receipt`, bản rõ `{"v":1,"type":"read","seq":42}`, mã hoá và lưu như tin thường. Server biết đó là "đã xem" nhưng không biết mốc. Không tính vào giới hạn tin chờ, có hạn mức riêng 60 mỗi phút. Chỉ nhận khi cả hai đã chấp nhận cuộc chat. App cho tắt; khi tắt thì các thiết bị khác của mình cũng không đồng bộ được trạng thái đã đọc.
 

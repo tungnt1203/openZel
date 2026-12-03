@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Observation
 import OpenZelKit
@@ -109,7 +110,9 @@ final class AppModel {
                     for chat in chats where chat.lines.count > self.chats.first(where: { $0.id == chat.id })?.lines.count ?? 0 {
                         self.typing[chat.id] = nil
                     }
+                    self.alert(old: self.chats, new: chats)
                     self.chats = chats
+                    self.updateBadge()
                 }
             }
             session.onTyping = { [weak self] peer in
@@ -118,7 +121,38 @@ final class AppModel {
             session.sendsReadReceipts = sendsReadReceipts
             self.session = session
             chats = await session.chats()
+            updateBadge()
             startPolling()
+        }
+    }
+
+    /// Có tin mới khi đang dùng app khác: kêu và nảy biểu tượng, trừ hội thoại đã tắt thông báo.
+    private func alert(old: [Chat], new: [Chat]) {
+        guard !NSApp.isActive else { return }
+        let arrived = new.contains { chat in
+            chat.muted != true && (chat.unread ?? 0) > (old.first { $0.id == chat.id }?.unread ?? 0)
+        }
+        guard arrived else { return }
+        NSSound(named: "Ping")?.play()
+        NSApp.requestUserAttention(.informationalRequest)
+    }
+
+    private func updateBadge() {
+        let unread = chats.filter { $0.muted != true }.reduce(0) { $0 + ($1.unread ?? 0) }
+        NSApp.dockTile.badgeLabel = unread > 0 ? "\(unread)" : nil
+    }
+
+    /// File phải tải lên lại, vì mỗi file chỉ người trong hội thoại đó lấy được.
+    func forward(_ line: ChatLine, to peer: User) {
+        perform { [self] in
+            guard let session else { return }
+            if let file = line.file {
+                uploading += 1
+                defer { uploading -= 1 }
+                try await session.sendFile(session.fileData(file), name: file.name, to: peer)
+            } else {
+                try await session.send(line.text, to: peer)
+            }
         }
     }
 
@@ -189,6 +223,7 @@ final class AppModel {
         devices = []
         typing = [:]
         selected = nil
+        updateBadge()
     }
 
     func logout() {

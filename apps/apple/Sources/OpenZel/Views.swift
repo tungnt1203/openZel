@@ -122,6 +122,7 @@ struct MainView: View {
             Section(title) {
                 ForEach(chats) { chat in
                     HStack {
+                        Avatar(user: chat.peer, size: 34)
                         VStack(alignment: .leading) {
                             Text(chat.peer.display_name).bold(chat.unread != nil)
                             // Khi đang tìm thì hiện tin khớp mới nhất.
@@ -129,15 +130,25 @@ struct MainView: View {
                                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                         Spacer()
+                        if chat.muted == true { Image(systemName: "bell.slash").foregroundStyle(.secondary) }
+                        if chat.pinned == true { Image(systemName: "pin.fill").foregroundStyle(.secondary) }
                         if let unread = chat.unread {
                             Text("\(unread)")
                                 .font(.caption2.bold())
                                 .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(Color.accentColor, in: Capsule())
+                                .background(chat.muted == true ? Color.gray : Color.red, in: Capsule())
                                 .foregroundStyle(.white)
                         }
                     }
                     .tag(chat.peer)
+                    .contextMenu {
+                        Button(chat.pinned == true ? "Bỏ ghim" : "Ghim hội thoại") {
+                            model.perform { try await model.session?.setPinned(chat.pinned != true, peerId: chat.id) }
+                        }
+                        Button(chat.muted == true ? "Bật thông báo" : "Tắt thông báo") {
+                            model.perform { try await model.session?.setMuted(chat.muted != true, peerId: chat.id) }
+                        }
+                    }
                 }
             }
         }
@@ -148,7 +159,13 @@ struct MainView: View {
             // Không gắn tag trùng với mục chat: mỗi dòng tự chọn bằng nút.
             Section(title) {
                 ForEach(users) { user in
-                    Button(user.display_name) { model.selected = user }.buttonStyle(.plain)
+                    Button { model.selected = user } label: {
+                        HStack {
+                            Avatar(user: user, size: 24)
+                            Text(user.display_name)
+                        }
+                    }
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -162,9 +179,16 @@ struct ChatView: View {
     @State private var showingNumber = false
     @State private var shown = 50
     @State private var pickingFile = false
+    @State private var replyingId: String?
+    @State private var forwarding: ChatLine?
+    @FocusState private var typingFocused: Bool
     @Environment(\.controlActiveState) private var windowState
 
     private var chat: Chat? { model.chats.first { $0.id == peer.id } }
+    /// Tin đang trả lời; bị thu hồi hay xoá thì thôi.
+    private var replying: ChatLine? {
+        chat?.lines.first { $0.id == replyingId && $0.kind != .notice && $0.recalled != true }
+    }
     private var isBlocked: Bool { model.blocked.contains { $0.id == peer.id } }
 
     var body: some View {
@@ -207,10 +231,25 @@ struct ChatView: View {
             if model.uploading > 0 {
                 ProgressView("Đang tải file lên…").controlSize(.small).padding(.horizontal, 12)
             }
+            if let replying {
+                HStack {
+                    Image(systemName: "arrowshape.turn.up.left")
+                    VStack(alignment: .leading) {
+                        Text("Trả lời \(replying.kind == .mine ? "chính bạn" : peer.display_name)").font(.caption.bold())
+                        Text(replying.text).font(.caption).lineLimit(1)
+                    }
+                    Spacer()
+                    Button { replyingId = nil } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.plain)
+                        .keyboardShortcut(.cancelAction)
+                }
+                .padding(.horizontal, 12).padding(.top, 6)
+            }
             HStack {
                 Button { pickingFile = true } label: { Image(systemName: "paperclip") }
                     .help("Gửi ảnh hoặc file")
                 TextField("Nhắn tin", text: $draft)
+                    .focused($typingFocused)
                     .onSubmit(send)
                     .onChange(of: draft) {
                         if !draft.isEmpty, chat?.pending == false { model.userIsTyping(to: peer.id) }
@@ -233,6 +272,7 @@ struct ChatView: View {
             friendButtons
         }
         .sheet(isPresented: $showingNumber) { safetySheet }
+        .sheet(item: $forwarding) { ForwardSheet(model: model, line: $0) }
     }
 
     @ViewBuilder private var safetySheet: some View {
@@ -283,14 +323,15 @@ struct ChatView: View {
             VStack(alignment: .trailing, spacing: 2) {
                 if line.kind == .notice {
                     Text(line.text).font(.caption).foregroundStyle(.secondary)
-                } else if let file = line.file {
-                    FileBubble(model: model, file: file)
                 } else {
-                    Text(line.text)
-                        .textSelection(.enabled)
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(line.kind == .mine ? Color.accentColor.opacity(0.25) : Color.gray.opacity(0.2))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                    content(line)
+                        .contextMenu { actions(line) }
+                    if let reactions = line.reactions {
+                        Text(summary(reactions))
+                            .font(.caption)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(.quaternary, in: Capsule())
+                    }
                 }
                 if let date = line.date, line.kind != .notice {
                     Text(date, format: Calendar.current.isDateInToday(date)
@@ -310,6 +351,82 @@ struct ChatView: View {
             }
             if line.kind != .mine { Spacer(minLength: 40) }
         }
+    }
+
+    @ViewBuilder private func content(_ line: ChatLine) -> some View {
+        if let file = line.file {
+            FileBubble(model: model, file: file)
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                if let quote = line.reply { quoteView(quote) }
+                Text(line.text)
+                    .italic(line.recalled == true)
+                    .foregroundStyle(line.recalled == true ? .secondary : .primary)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(line.kind == .mine ? Color.blue.opacity(0.22) : Color.gray.opacity(0.2))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+        }
+    }
+
+    private func quoteView(_ quote: Quote) -> some View {
+        // Ưu tiên tin gốc trên máy: phần trích do người gửi khai có thể không đúng.
+        let original = chat?.lines.first { $0.id == quote.id && $0.kind != .notice }
+        let mine = original.map { $0.kind == .mine } ?? (quote.from == model.session?.me.id)
+        return HStack(spacing: 6) {
+            Rectangle().fill(.blue).frame(width: 3)
+            VStack(alignment: .leading) {
+                Text(mine ? "Bạn" : peer.display_name).font(.caption.bold())
+                Text(original?.text ?? quote.text).font(.caption).lineLimit(2)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func summary(_ reactions: [String: String]) -> String {
+        let emojis = Set(reactions.values).sorted().joined()
+        return reactions.count > 1 ? "\(emojis) \(reactions.count)" : emojis
+    }
+
+    @ViewBuilder private func actions(_ line: ChatLine) -> some View {
+        let sent = line.seq != nil && line.recalled != true
+        if sent {
+            Button("Trả lời") {
+                replyingId = line.id
+                typingFocused = true
+            }
+            // Thả cảm xúc cũng là gửi tin, nên chưa chấp nhận thì không cho.
+            if chat?.pending == false && !isBlocked {
+                let current = line.reactions?[model.session?.me.id ?? ""]
+                Menu("Thả cảm xúc") {
+                    ForEach(["👍", "❤️", "😆", "😮", "😢", "😡"], id: \.self) { emoji in
+                        Button(current == emoji ? "\(emoji)  ✓" : emoji) { react(emoji, line) }
+                    }
+                    if current != nil { Button("Bỏ cảm xúc") { react("", line) } }
+                }
+            }
+            Button("Chuyển tiếp…") { forwarding = line }
+        }
+        if line.file == nil && line.recalled != true {
+            Button("Sao chép") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(line.text, forType: .string)
+            }
+        }
+        if sent && line.kind == .mine {
+            Button("Thu hồi", role: .destructive) {
+                model.perform { try await model.session?.recall(line.id, peer: peer) }
+            }
+        }
+        if line.seq != nil || line.failed != nil {
+            Button("Xoá ở máy này", role: .destructive) {
+                model.perform { try await model.session?.deleteLine(line.id, peerId: peer.id) }
+            }
+        }
+    }
+
+    private func react(_ emoji: String, _ line: ChatLine) {
+        model.perform { try await model.session?.react(emoji, to: line.id, peer: peer) }
     }
 
     private var seenLine: String? {
@@ -336,7 +453,59 @@ struct ChatView: View {
         guard !text.isEmpty else { return }
         guard text.count <= 4000 else { model.error = "Tin dài quá 4000 ký tự"; return }
         draft = ""
-        model.perform { try await model.session?.send(text, to: peer) }
+        let quoted = replying
+        replyingId = nil
+        model.perform { try await model.session?.send(text, to: peer, replyingTo: quoted) }
+    }
+}
+
+/// Chữ cái đầu của tên trên nền màu, giữ nguyên màu cho mỗi người.
+struct Avatar: View {
+    let user: User
+    let size: CGFloat
+
+    var body: some View {
+        let colors: [Color] = [.blue, .green, .orange, .pink, .purple, .teal, .indigo, .brown]
+        let index = user.id.unicodeScalars.reduce(0) { $0 + Int($1.value) } % colors.count
+        // Tên người Việt: tên gọi nằm cuối.
+        Text(user.display_name.split(separator: " ").last?.prefix(1).uppercased() ?? "?")
+            .font(.system(size: size * 0.45, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(colors[index], in: Circle())
+    }
+}
+
+struct ForwardSheet: View {
+    let model: AppModel
+    let line: ChatLine
+    @Environment(\.dismiss) private var dismiss
+
+    private var targets: [User] {
+        var seen = Set(model.blocked.map(\.id))
+        return (model.chats.map(\.peer) + model.friends.friends).filter { seen.insert($0.id).inserted }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Chuyển tiếp tới").font(.headline)
+            Text(line.text).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            List(targets) { user in
+                HStack {
+                    Avatar(user: user, size: 24)
+                    Text(user.display_name)
+                    Spacer()
+                    Button("Gửi") {
+                        model.forward(line, to: user)
+                        dismiss()
+                    }
+                }
+            }
+            .frame(height: 240)
+            Button("Đóng") { dismiss() }.frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .padding(20)
+        .frame(width: 360)
     }
 }
 
