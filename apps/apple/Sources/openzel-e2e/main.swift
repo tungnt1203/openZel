@@ -294,6 +294,34 @@ do {
     check((try? tampered.load()) == nil, "phat hien dong bi trao")
 }
 
+// Gio, ngay va gop tin.
+do {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(identifier: "Asia/Ho_Chi_Minh")!
+    func at(_ day: Int, _ hour: Int, _ minute: Int, _ month: Int = 12, _ year: Int = 2026) -> Date {
+        calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))!
+    }
+    let now = at(3, 15, 0)
+    check(Timeline.dayLabel(at(3, 0, 1), now: now, calendar: calendar) == "Hôm nay", "nhan hom nay")
+    check(Timeline.dayLabel(at(2, 23, 59), now: now, calendar: calendar) == "Hôm qua", "nhan hom qua")
+    check(Timeline.dayLabel(at(1, 8, 0), now: now, calendar: calendar) == "01/12/2026", "nhan ngay cu")
+    check(Timeline.listLabel(at(3, 9, 5), now: now, calendar: calendar) == "09:05", "danh sach hien gio")
+    check(Timeline.listLabel(at(1, 9, 5), now: now, calendar: calendar) == "01/12", "danh sach hien ngay")
+    check(Timeline.listLabel(at(1, 9, 5, 12, 2025), now: now, calendar: calendar) == "01/12/2025", "khac nam hien du")
+
+    func line(_ date: Date, _ kind: ChatLine.Kind = .theirs, _ sender: String? = nil) -> ChatLine {
+        ChatLine(id: UUID().uuidString, kind: kind, text: "x", date: date, sender: sender)
+    }
+    let first = line(at(3, 9, 0))
+    check(Timeline.sameRun(first, line(at(3, 9, 4)), calendar: calendar), "gop tin gan nhau")
+    check(!Timeline.sameRun(first, line(at(3, 9, 6)), calendar: calendar), "cach xa thi tach")
+    check(!Timeline.sameRun(first, line(at(3, 9, 1), .mine), calendar: calendar), "khac nguoi thi tach")
+    check(!Timeline.sameRun(first, line(at(3, 9, 1), .theirs, "b"), calendar: calendar), "khac nguoi trong nhom thi tach")
+    check(!Timeline.sameRun(line(at(2, 23, 59)), line(at(3, 0, 1)), calendar: calendar), "qua ngay thi tach")
+    check(Timeline.startsDay(first, after: nil, calendar: calendar)
+        && !Timeline.startsDay(first, after: at(3, 1, 0), calendar: calendar), "vach chia ngay")
+}
+
 // Khoa luu trong file (ban debug): doc lai dung khoa, chi chu so huu doc duoc.
 do {
     let folder = root.appendingPathComponent("filekeys")
