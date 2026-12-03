@@ -32,8 +32,23 @@ final class AppModel {
         if let path = ProcessInfo.processInfo.environment["OPENZEL_DATA_DIR"] {
             return URL(fileURLWithPath: path)
         }
+        #if DEBUG
+        // Thư mục `upload/` ở gốc dự án (file này nằm ở apps/apple/Sources/OpenZel).
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { root.deleteLastPathComponent() }
+        return root.appendingPathComponent("upload")
+        #else
         return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("openZel")
+        #endif
+    }
+
+    private var keys: any KeyProvider {
+        #if DEBUG
+        FileKeys(directory: directory)
+        #else
+        KeychainKeys()
+        #endif
     }
 
     /// Chạy một việc và hiện lỗi nếu có.
@@ -81,7 +96,7 @@ final class AppModel {
             let session: Session
             do {
                 session = try await Session.login(
-                    server: server, phone: phone, password: password, directory: directory,
+                    server: server, phone: phone, password: password, directory: directory, keys: keys,
                     deviceName: Host.current().localizedName ?? "Mac", replaceOldest: replaceOldest)
             } catch let error as APIError where error.code == "device_limit" {
                 atDeviceLimit = true

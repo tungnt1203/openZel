@@ -1,5 +1,7 @@
 target/
 data/
+# Dữ liệu và KHOÁ của app bản debug. Không bao giờ đưa lên git.
+upload/
 .DS_Store
 apps/apple/.build/
 apps/apple/Generated/

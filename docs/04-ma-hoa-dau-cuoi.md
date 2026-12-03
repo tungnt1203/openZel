@@ -45,7 +45,7 @@ Server phát khoá công khai nên có thể tráo khoá. Hai người so **mã 
 Hiện đã có mã 60 chữ số, tính từ danh tính và khoá chữ ký của hai thành viên. QR chưa làm. Thêm hoặc gỡ thiết bị của một trong hai bên làm mã đổi.
 
 ## Trên máy
-- Khoá riêng và khoá mở database nằm trong Keychain
+- Khoá riêng và khoá mở database nằm trong Keychain. Riêng bản debug để khoá trong file ở `upload/` cho tiện phát triển, không bảo vệ được dữ liệu
 - Lịch sử đã giải mã lưu trong database cục bộ được mã hoá
 - Khoá giải mã tin chỉ dùng một lần, nên phải lưu tin và trạng thái MLS cùng một transaction
 - Tìm kiếm chỉ làm được trên máy

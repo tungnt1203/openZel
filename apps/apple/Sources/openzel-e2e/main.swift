@@ -287,6 +287,15 @@ do {
     check((try? tampered.load()) == nil, "phat hien dong bi trao")
 }
 
+// Khoa luu trong file (ban debug): doc lai dung khoa, chi chu so huu doc duoc.
+do {
+    let folder = root.appendingPathComponent("filekeys")
+    let first = try FileKeys(directory: folder).key(for: "u")
+    check(try FileKeys(directory: folder).key(for: "u") == first, "khoa trong file doc lai dung")
+    let mode = try FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent("u.key").path)[.posixPermissions]
+    check(mode as? Int == 0o600, "file khoa chi chu so huu doc")
+}
+
 // File du lieu tren may khong doc duoc.
 let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)!
     .compactMap { $0 as? URL }.filter { $0.pathExtension == "db" && !$0.path.contains("/store/") }

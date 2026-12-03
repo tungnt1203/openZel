@@ -117,6 +117,29 @@ final class FileLock {
     deinit { release() }
 }
 
+/// Chỉ dùng khi phát triển: khoá nằm trong file cạnh dữ liệu, để không bị Keychain hỏi.
+/// Ai đọc được thư mục thì giải mã được, nên bản phát hành phải dùng `KeychainKeys`.
+public struct FileKeys: KeyProvider {
+    private let directory: URL
+    public init(directory: URL) { self.directory = directory }
+
+    public func key(for userId: String) throws -> SymmetricKey {
+        let file = directory.appendingPathComponent("\(userId).key")
+        if FileManager.default.fileExists(atPath: file.path) {
+            let data = try Data(contentsOf: file)
+            guard data.count == 32 else { throw APIError("storage") }
+            return SymmetricKey(data: data)
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let key = SymmetricKey(size: .bits256)
+        let data = key.withUnsafeBytes { Data($0) }
+        guard FileManager.default.createFile(
+            atPath: file.path, contents: data, attributes: [.posixPermissions: 0o600])
+        else { throw APIError("storage") }
+        return key
+    }
+}
+
 /// SQLite, mỗi giá trị được mã hoá bằng AES-GCM và gắn với khoá dòng của nó.
 /// Tên khoá không chứa id người chat ở dạng đọc được.
 /// Chỉ dùng từ một chỗ tại một thời điểm (`Session.queue`).
