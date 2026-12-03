@@ -9,9 +9,10 @@ use axum::{
 };
 use openzel_protocol::FileUploaded;
 use serde::Deserialize;
+use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::{devices::NO_DEVICE, social, ApiError, App, Session, INTERNAL, TOO_MANY};
+use crate::{devices::NO_DEVICE, groups, social, ApiError, App, Session, INTERNAL, TOO_MANY};
 
 /// 25 MB nội dung, cộng nonce và thẻ xác thực của AES-GCM.
 pub(crate) const MAX_FILE: usize = 25 * 1024 * 1024 + 28;
@@ -35,21 +36,18 @@ pub(crate) async fn upload(
     if !app.uploads.take(&session.user_id.to_string()) {
         return Err(TOO_MANY);
     }
-    let (mut tx, low, high) = social::lock_pair(&app, session.user_id, query.to).await?;
-    if social::blocked_either_way(&mut tx, session.user_id, query.to).await? {
-        return Err(ApiError(StatusCode::FORBIDDEN, "cannot_send"));
-    }
-    let conversation: Option<(Uuid, bool)> = sqlx::query_as(
-        "SELECT id, CASE WHEN $3 THEN high_accepted ELSE low_accepted END
-         FROM conversations WHERE user_low = $1 AND user_high = $2",
-    )
-    .bind(low)
-    .bind(high)
-    .bind(session.user_id == low)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let Some((conversation, true)) = conversation else {
-        return Err(ApiError(StatusCode::FORBIDDEN, "not_accepted"));
+    let (mut tx, conversation) = if groups::is_group(&app, query.to).await? {
+        let mut tx = app.db.begin().await?;
+        let member: Option<i32> =
+            sqlx::query_scalar("SELECT 1 FROM group_members WHERE conversation_id = $1 AND user_id = $2")
+                .bind(query.to)
+                .bind(session.user_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        member.ok_or(ApiError(StatusCode::FORBIDDEN, "cannot_send"))?;
+        (tx, query.to)
+    } else {
+        pair_conversation(&app, session.user_id, query.to).await?
     };
     // Khoá dòng user để các lần tải song song không cùng vượt hạn mức.
     sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE")
@@ -90,6 +88,31 @@ pub(crate) async fn upload(
     Ok((StatusCode::CREATED, Json(FileUploaded { id })))
 }
 
+/// Hội thoại 1-1 với `to`, nếu được phép gửi file.
+async fn pair_conversation(
+    app: &App,
+    me: Uuid,
+    to: Uuid,
+) -> Result<(Transaction<'static, Postgres>, Uuid), ApiError> {
+    let (mut tx, low, high) = social::lock_pair(app, me, to).await?;
+    if social::blocked_either_way(&mut tx, me, to).await? {
+        return Err(ApiError(StatusCode::FORBIDDEN, "cannot_send"));
+    }
+    let conversation: Option<(Uuid, bool)> = sqlx::query_as(
+        "SELECT id, CASE WHEN $3 THEN high_accepted ELSE low_accepted END
+         FROM conversations WHERE user_low = $1 AND user_high = $2",
+    )
+    .bind(low)
+    .bind(high)
+    .bind(me == low)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((conversation, true)) = conversation else {
+        return Err(ApiError(StatusCode::FORBIDDEN, "not_accepted"));
+    };
+    Ok((tx, conversation))
+}
+
 /// Chỉ thành viên của hội thoại tải được.
 pub(crate) async fn download(
     State(app): State<App>,
@@ -98,7 +121,8 @@ pub(crate) async fn download(
 ) -> Result<impl IntoResponse, ApiError> {
     let found: Option<i32> = sqlx::query_scalar(
         "SELECT 1 FROM files f JOIN conversations c ON c.id = f.conversation_id
-         WHERE f.id = $1 AND (c.user_low = $2 OR c.user_high = $2)",
+         WHERE f.id = $1 AND (c.user_low = $2 OR c.user_high = $2
+             OR EXISTS (SELECT 1 FROM group_members m WHERE m.conversation_id = c.id AND m.user_id = $2))",
     )
     .bind(id)
     .bind(session.user_id)

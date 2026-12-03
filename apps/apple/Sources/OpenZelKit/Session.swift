@@ -263,7 +263,7 @@ public final class Session: @unchecked Sendable {
     }
 
     private func sendReceipt(_ peerId: String) async throws {
-        guard sendsReadReceipts, let chat = data.chats[peerId], chat.joined, !chat.pending,
+        guard sendsReadReceipts, let chat = data.chats[peerId], !chat.isGroup, chat.joined, !chat.pending,
               let seq = chat.lines.compactMap({ $0.kind == .theirs ? $0.seq : nil }).max(),
               seq > (chat.sentReadSeq ?? 0)
         else { return }
@@ -283,6 +283,83 @@ public final class Session: @unchecked Sendable {
         let text = String(
             decoding: (try? JSONEncoder().encode(["type": "typing", "to": peerId])) ?? Data(), as: UTF8.self)
         try? await socket?.send(.string(text))
+    }
+
+    // MARK: - Nhóm
+
+    /// Tạo nhóm rồi lập nhóm mã hoá ngay. Chỉ thêm được bạn bè.
+    @discardableResult
+    public func createGroup(name: String, members: [String]) async throws -> User {
+        struct New: Encodable { let name: String; let members: [String] }
+        struct Created: Decodable { let id: String }
+        let created: Created = try await api.post("/v1/groups", body: New(name: name, members: members))
+        return try await queue.run { [self] in
+            try await syncLocked()
+            try await ensureGroup(created.id)
+            guard let peer = data.chats[created.id]?.peer else { throw APIError("not_found") }
+            return peer
+        }
+    }
+
+    public func addMember(_ userId: String, to groupId: String) async throws {
+        _ = try await api.request("POST", "/v1/groups/\(groupId)/members", body: ["user_id": userId])
+        try await sync()
+    }
+
+    /// Xoá người khác (quản trị), hoặc rời nhóm khi `userId` là mình.
+    public func removeMember(_ userId: String, from groupId: String) async throws {
+        _ = try await api.request("DELETE", "/v1/groups/\(groupId)/members/\(userId)")
+        try await sync()
+    }
+
+    public func renameGroup(_ groupId: String, to name: String) async throws {
+        _ = try await api.request("PUT", "/v1/groups/\(groupId)", body: ["name": name])
+        try await sync()
+    }
+
+    private func isGroup(_ chatId: String) -> Bool { data.chats[chatId]?.isGroup == true }
+
+    private func remoteConversation(_ group: RemoteGroup) -> RemoteConversation {
+        RemoteConversation(
+            id: group.id, peer: User(id: group.id, display_name: group.name), last_seq: group.last_seq,
+            pending: false, device_keys: group.device_keys)
+    }
+
+    /// Cập nhật tên, thành viên của các nhóm, và đánh dấu nhóm mình không còn ở trong.
+    private func syncGroups() async throws -> [RemoteConversation] {
+        let groups: [RemoteGroup] = try await api.get("/v1/groups")
+        for group in groups {
+            var chat = data.chats[group.id] ?? Chat(peer: User(id: group.id, display_name: group.name))
+            let old = chat.left == true ? nil : chat.members
+            chat.peer = User(id: group.id, display_name: group.name)
+            chat.conversationId = group.id
+            chat.members = group.members
+            chat.left = nil
+            data.chats[group.id] = chat
+            guard let old else { continue }
+            let before = Set(old.map(\.id))
+            let after = Set(group.members.map(\.id))
+            for member in group.members where !before.contains(member.id) {
+                notice(group.id, "\(member.display_name) đã vào nhóm", seq: chat.lastSeq)
+            }
+            for member in old where !after.contains(member.id) {
+                notice(group.id, "\(member.display_name) không còn trong nhóm", seq: chat.lastSeq)
+            }
+        }
+        let current = Set(groups.map(\.id))
+        for (id, chat) in data.chats where chat.isGroup && chat.left != true && !current.contains(id) {
+            notice(id, "Bạn không còn trong nhóm này", seq: chat.lastSeq)
+            data.chats[id]?.left = true
+            data.chats[id]?.joined = false
+            data.chats[id]?.unread = nil
+            data.outbox.removeAll { $0.peerId == id }
+            for index in data.chats[id]!.lines.indices
+            where data.chats[id]!.lines[index].kind == .mine && data.chats[id]!.lines[index].seq == nil {
+                data.chats[id]!.lines[index].failed = "cannot_send"
+            }
+            try? device.discardGroup(conversationId: id)
+        }
+        return groups.map(remoteConversation)
     }
 
     // MARK: - Kết nối và đồng bộ
@@ -356,14 +433,16 @@ public final class Session: @unchecked Sendable {
     private func save() throws {
         data.device = try device.exportState()
         for (peerId, chat) in data.chats where chat.joined {
-            data.chats[peerId]?.safetyNumber = try? device.safetyNumber(conversationId: groupId(peerId))
+            let number = try? device.safetyNumber(conversationId: groupId(peerId))
+            data.chats[peerId]?.safetyNumber = number
         }
         try store.save(data)
         onChange?(sorted())
     }
 
     private func groupId(_ peerId: String) -> String {
-        me.id < peerId ? "\(me.id):\(peerId)" : "\(peerId):\(me.id)"
+        if isGroup(peerId) { return peerId }
+        return me.id < peerId ? "\(me.id):\(peerId)" : "\(peerId):\(me.id)"
     }
 
     private func syncLocked() async throws {
@@ -380,6 +459,12 @@ public final class Session: @unchecked Sendable {
                 try await pull(conversation)
                 try await reconcile(conversation)
             } catch { print("sync \(conversation.id): \(error)") }
+        }
+        for group in try await syncGroups() {
+            do {
+                try await pull(group)
+                try await reconcile(group)
+            } catch { print("sync \(group.id): \(error)") }
         }
         try save()
     }
@@ -404,7 +489,8 @@ public final class Session: @unchecked Sendable {
             }
             if page.count < 100 { break }
         }
-        if data.chats[peerId]?.joined == false {
+        // Nhóm vừa tạo, chưa có tin nào: chưa có nhóm mã hoá để vào.
+        if data.chats[peerId]?.joined == false && !(isGroup(peerId) && conversation.last_seq == 0) {
             try await rejoin(peerId, conversation.id)
         }
     }
@@ -438,7 +524,7 @@ public final class Session: @unchecked Sendable {
                 }
             } else if (try? device.isMember(conversationId: group)) != true {
                 data.chats[peerId]?.joined = false
-            } else if before != (try? device.safetyNumber(conversationId: group)) {
+            } else if !isGroup(peerId), before != (try? device.safetyNumber(conversationId: group)) {
                 let now = (try? device.memberKeys(conversationId: group))?.count ?? 0
                 let name = data.chats[peerId]?.peer.display_name ?? ""
                 // Thêm thiết bị là do chính chủ tự vào; gỡ thì bên nào cũng có thể gửi commit.
@@ -474,10 +560,11 @@ public final class Session: @unchecked Sendable {
                     applyControl(content, from: message.sender_id, peerId: peerId)
                     return
                 }
+                let sender = isGroup(peerId) ? message.sender_id : nil
                 data.chats[peerId]?.lines.append(ChatLine(
                     id: message.client_msg_id, kind: own ? .mine : .theirs,
                     text: content.display, seq: message.seq, date: message.date, file: content.file,
-                    reply: content.quote))
+                    reply: content.quote, sender: sender))
                 if !own {
                     let unread = data.chats[peerId]?.unread ?? 0
                     data.chats[peerId]?.unread = unread + 1
@@ -504,7 +591,10 @@ public final class Session: @unchecked Sendable {
         case .recall(let target):
             // Chỉ người gửi tin gốc được thu hồi.
             let kind: ChatLine.Kind = sender == me.id ? .mine : .theirs
-            guard let index = lines.firstIndex(where: { $0.id == target && $0.kind == kind }) else { return }
+            let group = isGroup(peerId)
+            guard let index = lines.firstIndex(where: {
+                $0.id == target && $0.kind == kind && (!group || kind == .mine || $0.sender == sender)
+            }) else { return }
             if let file = lines[index].file, let path = try? cachePath(file.id) {
                 try? FileManager.default.removeItem(at: path)
             }
@@ -553,7 +643,13 @@ public final class Session: @unchecked Sendable {
         let members = try device.memberKeys(conversationId: group)
         if members.allSatisfy(conversation.device_keys.contains) { return }
         // Danh sách lấy trước khi đọc tin có thể thiếu thiết bị vừa vào: hỏi lại.
-        let latest: [RemoteConversation] = try await api.get("/v1/conversations")
+        let latest: [RemoteConversation]
+        if isGroup(peerId) {
+            let groups: [RemoteGroup] = try await api.get("/v1/groups")
+            latest = groups.map(remoteConversation)
+        } else {
+            latest = try await api.get("/v1/conversations")
+        }
         guard let active = latest.first(where: { $0.id == conversation.id })?.device_keys, !active.isEmpty
         else { return }
         let before = try device.exportState()
@@ -630,7 +726,7 @@ public final class Session: @unchecked Sendable {
 
     public func send(_ text: String, to peer: User, replyingTo line: ChatLine? = nil) async throws {
         let quote = line.map {
-            Quote(id: $0.id, from: $0.kind == .mine ? me.id : peer.id, text: String($0.text.prefix(100)))
+            Quote(id: $0.id, from: $0.kind == .mine ? me.id : $0.sender ?? peer.id, text: String($0.text.prefix(100)))
         }
         try await send(quote.map { .reply(text, $0) } ?? .text(text), to: peer)
     }
@@ -683,10 +779,21 @@ public final class Session: @unchecked Sendable {
         if data.chats[peerId]?.joined == true { return }
         try await syncLocked()
         if data.chats[peerId]?.joined == true { return }
+        if data.chats[peerId]?.left == true { throw APIError("cannot_send") }
+        let members = data.chats[peerId]?.members
         // Đã có hội thoại mà chưa vào được thì không tạo nhóm thứ hai.
-        if data.chats[peerId]?.conversationId != nil { throw APIError("not_joined") }
+        if members == nil && data.chats[peerId]?.conversationId != nil { throw APIError("not_joined") }
 
-        let packages = try await claimKeyPackages(peerId) + claimKeyPackages(me.id)
+        var packages = try await claimKeyPackages(me.id)
+        if let members {
+            // Ai chưa lấy được khoá thì tự vào nhóm sau.
+            for member in members where member.id != me.id {
+                packages += (try? await claimKeyPackages(member.id)) ?? []
+            }
+            if packages.isEmpty { throw APIError("not_ready") }
+        } else {
+            packages += try await claimKeyPackages(peerId)
+        }
         let group = groupId(peerId)
         let before = try device.exportState()
         do {
@@ -723,9 +830,10 @@ public final class Session: @unchecked Sendable {
             content: try content.encoded()))
         // Cảm xúc và thu hồi chỉ áp dụng khi server đã nhận.
         if content.isControl { return }
+        let sender = isGroup(peerId) ? me.id : nil
         data.chats[peerId]?.lines.append(ChatLine(
             id: id, kind: .mine, text: content.display, date: Date(), file: content.file,
-            reply: content.quote))
+            reply: content.quote, sender: sender))
     }
 
     private func flush() async throws {

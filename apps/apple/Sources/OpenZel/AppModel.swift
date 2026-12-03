@@ -82,6 +82,8 @@ final class AppModel {
             "quota_exceeded": "Đã hết dung lượng gửi file",
             "bad_file": "File bị hỏng hoặc đã bị sửa",
             "image_metadata": "Không xoá được thông tin trong ảnh nên chưa gửi",
+            "invalid_group_name": "Tên nhóm cần 1 đến 50 ký tự",
+            "invalid_members": "Nhóm cần từ 2 đến 50 người",
             "already_open": "Tài khoản này đang mở ở một cửa sổ khác trên máy",
         ][code] ?? "Lỗi: \(code)"
     }

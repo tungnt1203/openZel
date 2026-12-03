@@ -107,9 +107,15 @@ fn frame(to: &Client, id: Uuid, kind: &str, epoch: u64, data: &[u8], info: Optio
            "ciphertext": b64(data), "group_info": info.map(b64)})
 }
 
+/// Bỏ qua tin đẩy đang chờ, chỉ lấy câu trả lời cho lời gửi này.
 async fn send(socket: &mut Socket, frame: &Value) -> Value {
     socket.send(Ws::text(frame.to_string())).await.unwrap();
-    recv(socket).await
+    loop {
+        let reply = recv(socket).await;
+        if reply["type"] == "ack" || reply["type"] == "error" {
+            return reply;
+        }
+    }
 }
 
 fn packages(response: &Value) -> Vec<Vec<u8>> {
@@ -447,4 +453,82 @@ async fn server_rejects_commits_and_groups_it_should_not_accept() {
     let good = frame(&b, Uuid::new_v4(), "commit", 1, &remove.message, Some(&remove.group_info));
     let r = send(&mut wa, &good).await;
     assert_eq!(r["type"], "ack", "{r}");
+}
+
+#[tokio::test]
+async fn groups_enforce_membership_and_removed_members_lose_access() {
+    let s = server().await;
+    let (a, b, c, d) = (client(&s).await, client(&s).await, client(&s).await, client(&s).await);
+    befriend(&s, &a, &b).await;
+    befriend(&s, &a, &c).await;
+
+    // Người lạ không bị thêm vào nhóm.
+    let r = http(&s, &a, "POST", "/v1/groups", json!({"name": "N", "members": [b.id, d.id]})).await;
+    assert_eq!((r.0, r.1["code"].as_str()), (403, Some("not_allowed")));
+    let (status, created) = http(&s, &a, "POST", "/v1/groups", json!({"name": "N", "members": [b.id]})).await;
+    assert_eq!(status, 201, "{created}");
+    let group = created["id"].as_str().unwrap().to_string();
+
+    let claim = format!("/v1/users/{}/key-packages/claim", b.id);
+    let (_, kp) = http(&s, &a, "POST", &claim, Value::Null).await;
+    let h = a.device.create_group(group.clone(), packages(&kp)).unwrap();
+    let to = |kind: &str, epoch: u64, data: &[u8], info: Option<&[u8]>| {
+        json!({"type": "send", "to": group, "client_msg_id": Uuid::new_v4(), "kind": kind,
+               "epoch": epoch, "ciphertext": b64(data), "group_info": info.map(b64)})
+    };
+    let mut wa = connect(&s, &a).await;
+    let r = send(&mut wa, &to("welcome", 1, &h.message, Some(&h.group_info))).await;
+    assert_eq!(r["type"], "ack", "{r}");
+    let first = a.device.encrypt(group.clone(), b"truoc khi C vao".to_vec()).unwrap();
+    assert_eq!(send(&mut wa, &to("application", 1, &first, None)).await["type"], "ack");
+    b.device.join(h.message.clone()).unwrap();
+
+    // Thành viên thường không thêm người, người ngoài không thấy gì.
+    let members = format!("/v1/groups/{group}/members");
+    assert_eq!(http(&s, &b, "POST", &members, json!({"user_id": c.id})).await.0, 403);
+    let uri = format!("/v1/conversations/{group}/messages");
+    let info_uri = format!("/v1/conversations/{group}/group-info");
+    assert_eq!(http(&s, &c, "GET", &uri, Value::Null).await.0, 404);
+    assert_eq!(http(&s, &c, "GET", &info_uri, Value::Null).await.0, 404);
+
+    // C được thêm: không thấy tin cũ, tự vào bằng external commit.
+    assert_eq!(http(&s, &a, "POST", &members, json!({"user_id": c.id})).await.0, 204);
+    assert_eq!(http(&s, &c, "GET", &uri, Value::Null).await.1, json!([]));
+    let (_, info) = http(&s, &c, "GET", &info_uri, Value::Null).await;
+    let join = c.device.join_external(unb64(&info["group_info"])).unwrap();
+    let mut wc = connect(&s, &c).await;
+    let r = send(&mut wc, &to("commit", 1, &join.message, Some(&join.group_info))).await;
+    assert_eq!(r["type"], "ack", "{r}");
+    a.device.process(group.clone(), join.message.clone()).unwrap();
+    b.device.process(group.clone(), join.message.clone()).unwrap();
+
+    // Xoá C: chưa có commit xoá thì không ai gửi tin được.
+    let remove_c = format!("{members}/{}", c.id);
+    assert_eq!(http(&s, &b, "DELETE", &remove_c, Value::Null).await.0, 403);
+    assert_eq!(http(&s, &a, "DELETE", &remove_c, Value::Null).await.0, 204);
+    let early = a.device.encrypt(group.clone(), b"chua xoa la".to_vec()).unwrap();
+    assert_eq!(send(&mut wa, &to("application", 2, &early, None)).await["code"], "stale_epoch");
+    assert_eq!(http(&s, &c, "GET", &uri, Value::Null).await.0, 404);
+    let r = send(&mut wc, &to("application", 2, b"x", None)).await;
+    assert_eq!(r["code"], "cannot_send", "{r}");
+
+    let (_, list) = http(&s, &a, "GET", "/v1/groups", Value::Null).await;
+    let mine = list.as_array().unwrap().iter().find(|g| g["id"] == group.as_str()).unwrap();
+    let keys = mine["device_keys"].as_array().unwrap().iter().map(unb64).collect();
+    let remove = a.device.remove_devices(group.clone(), keys).unwrap().unwrap();
+    let r = send(&mut wa, &to("commit", 2, &remove.message, Some(&remove.group_info))).await;
+    assert_eq!(r["type"], "ack", "{r}");
+    b.device.process(group.clone(), remove.message.clone()).unwrap();
+    let after = a.device.encrypt(group.clone(), b"sau khi xoa".to_vec()).unwrap();
+    assert_eq!(send(&mut wa, &to("application", 3, &after, None)).await["type"], "ack");
+    assert!(c.device.process(group.clone(), after.clone()).is_err());
+    assert_eq!(
+        b.device.process(group.clone(), after).unwrap(),
+        Incoming::Application { plaintext: b"sau khi xoa".to_vec() }
+    );
+
+    // Quản trị rời thì người còn lại lên thay.
+    assert_eq!(http(&s, &a, "DELETE", &format!("{members}/{}", a.id), Value::Null).await.0, 204);
+    let (_, list) = http(&s, &b, "GET", "/v1/groups", Value::Null).await;
+    assert_eq!(list[0]["members"], json!([{"id": b.id, "display_name": "An", "admin": true}]));
 }

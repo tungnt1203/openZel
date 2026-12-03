@@ -69,6 +69,8 @@ pub(crate) fn new_group(
 }
 
 /// Commit trên nhóm `previous`. Được phép:
+/// Trả `true` nếu sau commit không còn lá nào ngoài `devices`.
+///
 /// - thiết bị trong nhóm xoá những thiết bị không còn hoạt động;
 /// - thiết bị ngoài nhóm tự thêm chính mình (external commit).
 pub(crate) fn commit(
@@ -77,7 +79,7 @@ pub(crate) fn commit(
     next: &[u8],
     sender: &Sender,
     devices: &Devices,
-) -> Option<()> {
+) -> Option<bool> {
     let provider = OpenMlsRustCrypto::default();
     let (mut group, _) = load(&provider, previous)?;
     let before = leaves(&group);
@@ -118,5 +120,5 @@ pub(crate) fn commit(
     // `group_info` mới phải mô tả đúng nhóm sau commit.
     let (_, context) = load(&OpenMlsRustCrypto::default(), next)?;
     (added_ok && removed_ok && context == group.group_context().tls_serialize_detached().ok()?)
-        .then_some(())
+        .then(|| after.keys().all(|key| devices.contains_key(key)))
 }

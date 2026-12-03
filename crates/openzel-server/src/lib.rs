@@ -1,6 +1,7 @@
 mod chat;
 mod devices;
 mod files;
+mod groups;
 mod hub;
 mod limit;
 mod mls;
@@ -44,6 +45,7 @@ struct App {
     files: Arc<std::path::Path>,
     new_strangers: Arc<Limiter>,
     invites: Arc<Limiter>,
+    new_groups: Arc<Limiter>,
     hub: Arc<hub::Hub>,
     /// Dùng khi số không tồn tại, để thời gian trả lời không lộ điều đó.
     dummy_hash: Arc<str>,
@@ -59,7 +61,7 @@ pub fn router(db: PgPool) -> Router {
         login_failures: Arc::new(Limiter::new(5, Duration::from_secs(15 * 60))),
         registrations: Arc::new(Limiter::new(10, Duration::from_secs(60 * 60))),
         searches: Arc::new(Limiter::new(30, Duration::from_secs(60 * 60))),
-        claims: Arc::new(Limiter::new(30, Duration::from_secs(60 * 60))),
+        claims: Arc::new(Limiter::new(120, Duration::from_secs(60 * 60))),
         sends: Arc::new(Limiter::new(60, Duration::from_secs(60))),
         receipts: Arc::new(Limiter::new(60, Duration::from_secs(60))),
         typing: Arc::new(Limiter::new(30, Duration::from_secs(60))),
@@ -70,6 +72,7 @@ pub fn router(db: PgPool) -> Router {
         .into(),
         new_strangers: Arc::new(Limiter::new(20, Duration::from_secs(24 * 60 * 60))),
         invites: Arc::new(Limiter::new(20, Duration::from_secs(24 * 60 * 60))),
+        new_groups: Arc::new(Limiter::new(10, Duration::from_secs(24 * 60 * 60))),
         hub: Arc::default(),
         dummy_hash: hash_blocking("khong-phai-mat-khau-that").expect("argon2").into(),
     };
@@ -80,6 +83,10 @@ pub fn router(db: PgPool) -> Router {
         .route("/v1/users", get(find_user))
         .route("/v1/friends", get(social::list_friends))
         .route("/v1/friends/{user_id}", post(social::add_friend).delete(social::remove_friend))
+        .route("/v1/groups", get(groups::list).post(groups::create))
+        .route("/v1/groups/{id}", put(groups::rename))
+        .route("/v1/groups/{id}/members", post(groups::add))
+        .route("/v1/groups/{id}/members/{user_id}", axum::routing::delete(groups::remove))
         .route("/v1/blocks", get(social::list_blocks))
         .route("/v1/blocks/{user_id}", put(social::block).delete(social::unblock))
         .layer(DefaultBodyLimit::max(8 * 1024))

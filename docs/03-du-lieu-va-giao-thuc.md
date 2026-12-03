@@ -70,6 +70,26 @@ Mã lỗi `stale_epoch`: client đồng bộ rồi mã hoá lại với `client_
 
 Mã lỗi khác: `no_group` (chưa có welcome), `pending_limit` (đã gửi 5 tin chưa được chấp nhận), `too_many_requests`, `unauthorized`, `invalid`, `internal`.
 
+## Chat nhóm
+Nhóm là một dòng `conversations` không có `user_low`, `user_high`, có `name` và `stale`. Thành viên ở bảng `group_members` (conversation_id, user_id, admin, joined_seq, joined_at).
+
+| Method, đường dẫn | Việc |
+|---|---|
+| POST /groups | tạo nhóm `{name, members}`; người tạo là quản trị; chỉ thêm được bạn bè; tối đa 50 người, 10 nhóm mỗi ngày |
+| GET /groups | nhóm của mình, thành viên và `device_keys` |
+| PUT /groups/{id} | quản trị đổi tên |
+| POST /groups/{id}/members | quản trị thêm một người bạn của mình |
+| DELETE /groups/{id}/members/{user_id} | quản trị xoá người khác, hoặc tự rời |
+
+- Gửi tin: `to` là id nhóm. Mã nhóm MLS cũng là id nhóm
+- Quản trị cuối cùng rời thì người vào sớm nhất lên thay; không còn ai thì xoá nhóm
+- Người vào sau chỉ lấy được tin sau `joined_seq`
+- Đổi thành viên hoặc tên: server đẩy `{"type":"changed"}`, app đồng bộ lại
+- Sau khi xoá người, `stale` bật: tin thường bị trả `stale_epoch` cho tới khi có commit xoá lá của họ
+- File: `POST /files?to={id nhóm}`
+- Chưa có "đã xem" và "đang gõ" trong nhóm. Chặn nhau không ảnh hưởng tin trong nhóm chung
+- Hạn mức lấy KeyPackage nâng lên 120 mỗi giờ
+
 ## Quy ước cho client
 - Mã nhóm MLS là `<id nhỏ>:<id lớn>` của hai người, dạng chữ thường
 - `epoch`: với `welcome` và `application` là epoch hiện tại của nhóm sau khi tạo tin; với `commit` là epoch mà commit dựa trên (trước khi áp dụng). Server tăng epoch sau mỗi commit

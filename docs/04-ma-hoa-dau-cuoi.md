@@ -48,6 +48,14 @@ Server dựng cây khoá công khai từ `group_info` đang lưu rồi áp commi
 
 Đổi lại, server thấy được commit: ai thêm, xoá thiết bị nào. Nội dung Welcome không được xem. App bản trước gửi commit mã hoá nên bị từ chối, phải cập nhật.
 
+## Nhóm
+Server quyết định thành viên; các máy làm cho nhóm MLS khớp theo.
+
+- Tạo nhóm: người tạo gửi Welcome cho mọi thiết bị lấy được KeyPackage
+- Thêm người: máy của họ tự vào bằng external commit khi kết nối. Tin gửi trước lúc đó họ không đọc được, kể cả khi đã được thêm
+- Xoá người: máy bất kỳ còn lại commit xoá lá của họ trước khi gửi tin tiếp
+- Server độc hại có thể tự thêm thành viên. Nhóm chưa có mã an toàn nên chưa phát hiện được ngoài danh sách thành viên
+
 ## Chống mạo danh
 Server phát khoá công khai nên có thể tráo khoá. Hai người so **mã an toàn** (số hoặc QR). App cảnh báo khi khoá của người đang chat thay đổi.
 
