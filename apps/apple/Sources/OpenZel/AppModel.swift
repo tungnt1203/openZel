@@ -13,6 +13,11 @@ final class AppModel {
     var atDeviceLimit = false
     var selected: User?
     var error: String?
+    var profiles: [String: Profile] = [:]
+    var avatars: [String: NSImage] = [:]
+    /// Ảnh bìa chỉ tải khi mở hồ sơ.
+    var covers: [String: NSImage] = [:]
+    private var avatarVersions: [String: String] = [:]
     var busy = false
     var online = false
     var uploading = 0
@@ -85,6 +90,11 @@ final class AppModel {
             "image_metadata": "Không xoá được thông tin trong ảnh nên chưa gửi",
             "invalid_group_name": "Tên nhóm cần 1 đến 50 ký tự",
             "invalid_members": "Nhóm cần từ 2 đến 50 người",
+            "wrong_password": "Mật khẩu hiện tại không đúng",
+            "bad_code": "Không đọc được mã kết bạn",
+            "invalid_bio": "Giới thiệu tối đa 150 ký tự",
+            "invalid_birthday": "Ngày sinh không hợp lệ",
+            "invalid_avatar": "Không đọc được ảnh này",
             "no_microphone": "Không dùng được micro. Mở app từ OpenZel.app và cho phép trong Cài đặt hệ thống",
             "already_open": "Tài khoản này đang mở ở một cửa sổ khác trên máy",
         ][code] ?? "Lỗi: \(code)"
@@ -138,7 +148,7 @@ final class AppModel {
     /// Có tin mới khi đang dùng app khác: kêu và nảy biểu tượng, trừ hội thoại đã tắt thông báo.
     private func alert(old: [Chat], new: [Chat]) {
         guard !NSApp.isActive else { return }
-        let mine = [session?.me.display_name ?? "", Mentions.everyone]
+        let mine = [myName, Mentions.everyone]
         let arrived = new.filter { chat in
             let unread = (chat.unread ?? 0) - (old.first { $0.id == chat.id }?.unread ?? 0)
             guard unread > 0 else { return false }
@@ -178,6 +188,73 @@ final class AppModel {
         Task {
             try? await Task.sleep(for: .seconds(5))
             if typing[peer] == until { typing[peer] = nil }
+        }
+    }
+
+    /// Tên mới nhất của mình; `session.me` giữ tên lúc đăng nhập.
+    var myName: String {
+        guard let me = session?.me else { return "" }
+        return profiles[me.id]?.display_name ?? me.display_name
+    }
+
+    /// Hồ sơ của mọi người đang hiện, và tải ảnh nào vừa đổi.
+    func loadProfiles() async throws {
+        guard let session else { return }
+        var ids = Set([session.me.id])
+        for chat in chats {
+            if let members = chat.members { ids.formUnion(members.map(\.id)) } else { ids.insert(chat.id) }
+        }
+        ids.formUnion((friends.friends + friends.incoming + friends.outgoing).map(\.id))
+        if let selected, chats.first(where: { $0.id == selected.id })?.isGroup != true { ids.insert(selected.id) }
+        for profile in try await session.profiles(Array(ids)) {
+            // Đã đăng xuất hoặc đổi tài khoản trong lúc chờ.
+            guard self.session === session else { return }
+            profiles[profile.id] = profile
+            guard avatarVersions[profile.id] != profile.avatar else { continue }
+            if profile.avatar == nil {
+                avatars[profile.id] = nil
+                avatarVersions[profile.id] = nil
+            } else if let data = try? await session.avatar(profile.id), self.session === session {
+                avatars[profile.id] = NSImage(data: data)
+                avatarVersions[profile.id] = profile.avatar
+            }
+        }
+    }
+
+    func loadCover(_ userId: String) async throws {
+        guard let session else { return }
+        let data = profiles[userId]?.cover == nil ? nil : try await session.cover(userId)
+        guard self.session === session else { return }
+        covers[userId] = data.flatMap(NSImage.init(data:))
+    }
+
+    func setAvatar(_ url: URL?) { setPicture(url, cover: false) }
+    func setCover(_ url: URL?) { setPicture(url, cover: true) }
+
+    private func setPicture(_ url: URL?, cover: Bool) {
+        perform { [self] in
+            var data: Data?
+            if let url {
+                let access = url.startAccessingSecurityScopedResource()
+                defer { if access { url.stopAccessingSecurityScopedResource() } }
+                guard try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0 <= maxFileSize
+                else { throw APIError("file_too_large") }
+                data = try Data(contentsOf: url)
+            }
+            if cover { try await session?.setCover(data) } else { try await session?.setAvatar(data) }
+            try await loadProfiles()
+            if cover, let me = session?.me.id { try await loadCover(me) }
+        }
+    }
+
+    /// Mở người có mã này để kết bạn hoặc nhắn tin.
+    func openFriend(code userId: String?) {
+        perform { [self] in
+            guard let userId, userId != session?.me.id,
+                  let profile = try await session?.profiles([userId]).first
+            else { throw APIError("bad_code") }
+            profiles[userId] = profile
+            selected = User(id: userId, display_name: profile.display_name)
         }
     }
 
@@ -236,6 +313,7 @@ final class AppModel {
         friends = try await session.friends()
         blocked = try await session.blocked()
         devices = try await session.devices()
+        try await loadProfiles()
     }
 
     private func signedOut() {
@@ -245,6 +323,10 @@ final class AppModel {
         friends = FriendList()
         blocked = []
         devices = []
+        profiles = [:]
+        avatars = [:]
+        covers = [:]
+        avatarVersions = [:]
         typing = [:]
         selected = nil
         updateBadge()

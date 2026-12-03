@@ -46,6 +46,10 @@ impl Hub {
         }
     }
 
+    pub fn online(&self, user: Uuid) -> bool {
+        self.users().contains_key(&user)
+    }
+
     pub fn disconnect(&self, user: Uuid, id: u64) {
         self.retain(user, |c| c.id != id);
     }

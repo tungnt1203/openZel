@@ -31,6 +31,14 @@ public enum Timeline {
         return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
     }
 
+    public static func lastSeen(_ date: Date, now: Date = Date()) -> String {
+        let minutes = Int(now.timeIntervalSince(date) / 60)
+        if minutes < 1 { return "Vừa truy cập" }
+        if minutes < 60 { return "Hoạt động \(minutes) phút trước" }
+        if minutes < 24 * 60 { return "Hoạt động \(minutes / 60) giờ trước" }
+        return "Hoạt động \(minutes / (24 * 60)) ngày trước"
+    }
+
     /// Cột giờ trong danh sách hội thoại: hôm nay hiện giờ, còn lại hiện ngày.
     public static func listLabel(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
         let label = dayLabel(date, now: now, calendar: calendar)

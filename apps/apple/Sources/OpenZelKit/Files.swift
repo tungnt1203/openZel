@@ -43,6 +43,45 @@ enum Files {
         return data
     }
 
+    static func avatar(_ data: Data) throws -> Data { try picture(data, width: 256, height: 256) }
+    static func cover(_ data: Data) throws -> Data { try picture(data, width: 960, height: 360) }
+
+    /// Cắt giữa theo tỉ lệ, thu về đúng cỡ, nền trắng, ghi lại thành JPEG.
+    private static func picture(_ data: Data, width: Int, height: Int) throws -> Data {
+        let bad = APIError("invalid_avatar")
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 2048,
+        ]
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        else { throw bad }
+        let scale = min(Double(image.width) / Double(width), Double(image.height) / Double(height))
+        let size = CGSize(width: Double(width) * scale, height: Double(height) * scale)
+        let crop = CGRect(
+            x: (Double(image.width) - size.width) / 2, y: (Double(image.height) - size.height) / 2,
+            width: size.width, height: size.height)
+        let target = CGRect(x: 0, y: 0, width: width, height: height)
+        guard let square = image.cropping(to: crop),
+              let context = CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        else { throw bad }
+        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        context.fill(target)
+        context.interpolationQuality = .high
+        context.draw(square, in: target)
+        let output = NSMutableData()
+        guard let result = context.makeImage(),
+              let destination = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil)
+        else { throw bad }
+        CGImageDestinationAddImage(
+            destination, result, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { throw bad }
+        return output as Data
+    }
+
     /// Bỏ vị trí và các thông tin kèm theo ảnh, chỉ giữ hướng ảnh.
     /// Không phải ảnh tĩnh thì trả nguyên. Ảnh mà không làm sạch được thì báo lỗi.
     static func stripMetadata(_ data: Data) throws -> Data {

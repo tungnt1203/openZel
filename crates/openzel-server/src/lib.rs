@@ -6,6 +6,7 @@ mod hub;
 mod limit;
 mod mls;
 mod phone;
+mod profile;
 mod social;
 
 use std::{net::SocketAddr, sync::Arc, time::Duration};
@@ -21,7 +22,9 @@ use axum::{
     routing::{get, post, put},
     Json, Router,
 };
-use openzel_protocol::{ErrorResponse, LoginRequest, LoginResponse, RegisterRequest, User};
+use openzel_protocol::{
+    ErrorResponse, LoginRequest, LoginResponse, PasswordChange, RegisterRequest, User,
+};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -46,6 +49,7 @@ struct App {
     new_strangers: Arc<Limiter>,
     invites: Arc<Limiter>,
     new_groups: Arc<Limiter>,
+    avatar_uploads: Arc<Limiter>,
     hub: Arc<hub::Hub>,
     /// Dùng khi số không tồn tại, để thời gian trả lời không lộ điều đó.
     dummy_hash: Arc<str>,
@@ -73,6 +77,7 @@ pub fn router(db: PgPool) -> Router {
         new_strangers: Arc::new(Limiter::new(20, Duration::from_secs(24 * 60 * 60))),
         invites: Arc::new(Limiter::new(20, Duration::from_secs(24 * 60 * 60))),
         new_groups: Arc::new(Limiter::new(10, Duration::from_secs(24 * 60 * 60))),
+        avatar_uploads: Arc::new(Limiter::new(20, Duration::from_secs(60 * 60))),
         hub: Arc::default(),
         dummy_hash: hash_blocking("khong-phai-mat-khau-that").expect("argon2").into(),
     };
@@ -89,7 +94,25 @@ pub fn router(db: PgPool) -> Router {
         .route("/v1/groups/{id}/members/{user_id}", axum::routing::delete(groups::remove))
         .route("/v1/blocks", get(social::list_blocks))
         .route("/v1/blocks/{user_id}", put(social::block).delete(social::unblock))
+        .route("/v1/profile", put(profile::update))
+        .route("/v1/profiles", post(profile::list))
+        .route("/v1/users/{user_id}/avatar", get(profile::avatar))
+        .route("/v1/users/{user_id}/cover", get(profile::cover))
+        .route("/v1/privacy", put(profile::privacy))
+        .route("/v1/password", put(change_password))
         .layer(DefaultBodyLimit::max(8 * 1024))
+        .route(
+            "/v1/profile/avatar",
+            put(profile::set_avatar)
+                .delete(profile::remove_avatar)
+                .layer(DefaultBodyLimit::max(profile::MAX_AVATAR)),
+        )
+        .route(
+            "/v1/profile/cover",
+            put(profile::set_cover)
+                .delete(profile::remove_cover)
+                .layer(DefaultBodyLimit::max(profile::MAX_COVER)),
+        )
         .route("/v1/devices", get(devices::list))
         .route("/v1/devices/current", put(devices::register))
         .route("/v1/devices/{id}", axum::routing::delete(devices::remove))
@@ -283,6 +306,49 @@ async fn logout(State(app): State<App>, session: Session) -> Result<StatusCode, 
         .execute(&app.db)
         .await?;
     app.hub.disconnect_session(session.user_id, &session.token_hash);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Đổi mật khẩu và đăng xuất mọi phiên khác.
+async fn change_password(
+    State(app): State<App>,
+    session: Session,
+    Json(req): Json<PasswordChange>,
+) -> Result<StatusCode, ApiError> {
+    // Dùng chung kiểu giới hạn với đăng nhập, tính theo tài khoản.
+    let key = session.user_id.to_string();
+    if !app.login_failures.take(&key) {
+        return Err(TOO_MANY);
+    }
+    if !valid_password(&req.new_password) {
+        return Err(invalid("invalid_password"));
+    }
+    let hash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1")
+        .bind(session.user_id)
+        .fetch_one(&app.db)
+        .await?;
+    // 403 chứ không 401: phiên vẫn hợp lệ.
+    if !valid_password(&req.old_password) || !verify_password(req.old_password, hash).await? {
+        return Err(ApiError(StatusCode::FORBIDDEN, "wrong_password"));
+    }
+    app.login_failures.refund(&key);
+    let hash = hash_password(req.new_password).await?;
+    let mut tx = app.db.begin().await?;
+    sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
+        .bind(session.user_id)
+        .bind(hash)
+        .execute(&mut *tx)
+        .await?;
+    let dropped: Vec<Vec<u8>> =
+        sqlx::query_scalar("DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2 RETURNING token_hash")
+            .bind(session.user_id)
+            .bind(&session.token_hash)
+            .fetch_all(&mut *tx)
+            .await?;
+    tx.commit().await?;
+    for token in dropped {
+        app.hub.disconnect_session(session.user_id, &token);
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
