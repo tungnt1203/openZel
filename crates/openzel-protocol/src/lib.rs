@@ -155,6 +155,44 @@ pub enum ServerFrame {
 }
 
 #[derive(Serialize, Deserialize)]
+pub struct NewGroup {
+    pub name: String,
+    pub members: Vec<Uuid>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct GroupCreated {
+    pub id: Uuid,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct GroupName {
+    pub name: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct NewMember {
+    pub user_id: Uuid,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct GroupMember {
+    pub id: Uuid,
+    pub display_name: String,
+    pub admin: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Group {
+    pub id: Uuid,
+    pub name: String,
+    pub last_seq: i64,
+    pub members: Vec<GroupMember>,
+    /// Khoá chữ ký của mọi thiết bị đang hoạt động của các thành viên.
+    pub device_keys: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
 pub struct FileUploaded {
     pub id: Uuid,
 }

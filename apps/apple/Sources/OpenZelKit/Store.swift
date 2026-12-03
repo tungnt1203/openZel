@@ -18,6 +18,8 @@ public struct ChatLine: Codable, Identifiable, Hashable {
     /// Cảm xúc theo id người thả.
     public var reactions: [String: String]?
     public var recalled: Bool?
+    /// Id người gửi; chỉ ghi trong nhóm.
+    public var sender: String?
 }
 
 public struct Chat: Codable, Identifiable, Hashable {
@@ -37,6 +39,12 @@ public struct Chat: Codable, Identifiable, Hashable {
     public var peerReadSeq: Int?
     /// "Đã xem" cuối cùng mình đã gửi.
     var sentReadSeq: Int?
+    /// Có nghĩa đây là nhóm; khi đó `peer` mang id và tên nhóm.
+    public var members: [GroupMember]?
+    /// Mình không còn trong nhóm.
+    public var left: Bool?
+    public var isGroup: Bool { members != nil }
+    public func name(of userId: String) -> String? { members?.first { $0.id == userId }?.display_name }
     /// Ghim và tắt thông báo chỉ áp dụng trên máy này.
     public var pinned: Bool?
     public var muted: Bool?

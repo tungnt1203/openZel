@@ -4,6 +4,10 @@ import Foundation
 public struct User: Codable, Hashable, Identifiable {
     public let id: String
     public let display_name: String
+    public init(id: String, display_name: String) {
+        self.id = id
+        self.display_name = display_name
+    }
 }
 
 public struct FriendList: Codable {
@@ -11,6 +15,20 @@ public struct FriendList: Codable {
     public var incoming: [User] = []
     public var outgoing: [User] = []
     public init() {}
+}
+
+public struct GroupMember: Codable, Hashable, Identifiable {
+    public let id: String
+    public let display_name: String
+    public let admin: Bool
+}
+
+struct RemoteGroup: Codable {
+    let id: String
+    let name: String
+    let last_seq: Int
+    let members: [GroupMember]
+    let device_keys: [Data]
 }
 
 struct LoginResponse: Codable { let token: String; let user: User }

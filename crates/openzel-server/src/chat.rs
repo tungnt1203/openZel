@@ -20,10 +20,10 @@ use uuid::Uuid;
 
 use crate::{
     devices::{decode, NO_DEVICE},
-    mls, social, ApiError, App, Session,
+    groups, mls, social, ApiError, App, Session,
 };
 
-const MAX_CIPHERTEXT: usize = 32 * 1024;
+pub(crate) const MAX_CIPHERTEXT: usize = 32 * 1024;
 const MAX_PENDING: i32 = 5;
 const NOT_FOUND: ApiError = ApiError(StatusCode::NOT_FOUND, "not_found");
 
@@ -68,6 +68,20 @@ pub(crate) async fn list(
     ))
 }
 
+/// Người gọi đọc được tin sau mốc nào. 404 nếu không thuộc hội thoại.
+async fn readable_after(app: &App, conversation: Uuid, me: Uuid) -> Result<i64, ApiError> {
+    let joined: Option<i64> =
+        sqlx::query_scalar("SELECT joined_seq FROM group_members WHERE conversation_id = $1 AND user_id = $2")
+            .bind(conversation)
+            .bind(me)
+            .fetch_optional(&app.db)
+            .await?;
+    match joined {
+        Some(seq) => Ok(seq),
+        None => peer_of(app, conversation, me).await.map(|_| 0),
+    }
+}
+
 /// Trả về người còn lại, hoặc 404 nếu người gọi không thuộc hội thoại.
 async fn peer_of(app: &App, conversation: Uuid, me: Uuid) -> Result<Uuid, ApiError> {
     sqlx::query_scalar(
@@ -108,10 +122,14 @@ pub(crate) async fn group_info(
     Path(id): Path<Uuid>,
 ) -> Result<Json<GroupInfo>, ApiError> {
     session.device_id.ok_or(NO_DEVICE)?;
-    let peer = peer_of(&app, id, session.user_id).await?;
     let mut db = app.db.acquire().await?;
-    if social::blocked_either_way(&mut db, session.user_id, peer).await? {
-        return Err(ApiError(StatusCode::FORBIDDEN, "not_allowed"));
+    if groups::is_group(&app, id).await? {
+        readable_after(&app, id, session.user_id).await?;
+    } else {
+        let peer = peer_of(&app, id, session.user_id).await?;
+        if social::blocked_either_way(&mut db, session.user_id, peer).await? {
+            return Err(ApiError(StatusCode::FORBIDDEN, "not_allowed"));
+        }
     }
     let (data, epoch): (Vec<u8>, i64) =
         sqlx::query_as("SELECT group_info, epoch FROM conversations WHERE id = $1")
@@ -138,12 +156,12 @@ pub(crate) async fn history(
     Path(id): Path<Uuid>,
     Query(page): Query<Page>,
 ) -> Result<Json<Vec<Message>>, ApiError> {
-    peer_of(&app, id, session.user_id).await?;
+    let joined = readable_after(&app, id, session.user_id).await?;
     let rows: Vec<MessageRow> = sqlx::query_as(
         r#"SELECT seq, sender_id, sender_device_id, client_msg_id, kind, epoch, ciphertext,
                   to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
            FROM messages
-           WHERE conversation_id = $1
+           WHERE conversation_id = $1 AND seq > $5
              AND ($2::bigint IS NULL OR seq > $2) AND ($3::bigint IS NULL OR seq < $3)
            ORDER BY CASE WHEN $2::bigint IS NULL THEN -seq ELSE seq END
            LIMIT $4"#,
@@ -152,6 +170,7 @@ pub(crate) async fn history(
     .bind(page.after)
     .bind(page.before)
     .bind(page.limit.unwrap_or(50).clamp(1, 100))
+    .bind(joined)
     .fetch_all(&app.db)
     .await?;
     let mut messages: Vec<Message> = rows
@@ -218,7 +237,7 @@ async fn serve(app: App, session: Session, mut socket: WebSocket) {
     app.hub.disconnect(session.user_id, id);
 }
 
-enum Failure {
+pub(crate) enum Failure {
     Code(&'static str),
     Database(sqlx::Error),
 }
@@ -278,14 +297,26 @@ async fn handle(app: &App, session: &Session, text: &str) -> Option<ServerFrame>
         Err(_) => return Some(ServerFrame::Error { client_msg_id: None, code: "invalid".into() }),
     };
     let outgoing = Outgoing { to, client_msg_id, kind, epoch, ciphertext, group_info };
-    Some(match store(app, session, outgoing).await {
+    let stored = match groups::is_group(app, to).await {
+        Ok(true) => groups::store(app, session, outgoing).await.map(|(seq, delivery)| match delivery {
+            Some((message, members)) => (to, seq, Some((message, members))),
+            None => (to, seq, None),
+        }),
+        Ok(false) => store(app, session, outgoing)
+            .await
+            .map(|(id, seq, message)| (id, seq, message.map(|m| (m, vec![to, session.user_id])))),
+        Err(e) => Err(e.into()),
+    };
+    Some(match stored {
         Ok((conversation_id, seq, delivery)) => {
             // Chỉ đẩy tin sau khi transaction đã commit.
-            if let Some(message) = delivery {
+            if let Some((message, recipients)) = delivery {
                 // Tới mọi thiết bị của người nhận, và máy khác của người gửi.
                 let frame = json(&ServerFrame::Message(message));
-                app.hub.push(to, &frame, &[]);
-                app.hub.push(session.user_id, &frame, &session.token_hash);
+                for user in recipients {
+                    let skip: &[u8] = if user == session.user_id { &session.token_hash } else { &[] };
+                    app.hub.push(user, &frame, skip);
+                }
             }
             ServerFrame::Ack { client_msg_id, conversation_id, seq }
         }
@@ -302,13 +333,13 @@ async fn handle(app: &App, session: &Session, text: &str) -> Option<ServerFrame>
     })
 }
 
-struct Outgoing {
-    to: Uuid,
-    client_msg_id: Uuid,
-    kind: MessageKind,
-    epoch: i64,
-    ciphertext: String,
-    group_info: Option<String>,
+pub(crate) struct Outgoing {
+    pub to: Uuid,
+    pub client_msg_id: Uuid,
+    pub kind: MessageKind,
+    pub epoch: i64,
+    pub ciphertext: String,
+    pub group_info: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -443,7 +474,7 @@ async fn store(
                 .bind(conversation)
                 .fetch_one(&mut *tx)
                 .await?;
-            mls::commit(&previous, &ciphertext, info, &sender, &devices)
+            mls::commit(&previous, &ciphertext, info, &sender, &devices).map(|_| ())
         };
         valid.ok_or("invalid_commit")?;
     }

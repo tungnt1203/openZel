@@ -41,6 +41,7 @@ struct MainView: View {
     @State private var phone = ""
     @State private var query = ""
     @State private var showingDevices = false
+    @State private var creatingGroup = false
 
     private var found: [Chat] {
         query.isEmpty ? model.chats : model.chats.filter {
@@ -51,6 +52,8 @@ struct MainView: View {
     var body: some View {
         NavigationSplitView {
             List(selection: $model.selected) {
+                Button { creatingGroup = true } label: { Label("Tạo nhóm", systemImage: "person.3") }
+                    .buttonStyle(.plain)
                 Section("Tìm theo số điện thoại") {
                     TextField("Số điện thoại", text: $phone, prompt: Text("Nhập số rồi Enter"))
                         .labelsHidden()
@@ -82,9 +85,11 @@ struct MainView: View {
                 .padding(8)
             }
             .sheet(isPresented: $showingDevices) { devicesSheet }
+            .sheet(isPresented: $creatingGroup) { NewGroupSheet(model: model) }
         } detail: {
             if let peer = model.selected {
-                ChatView(model: model, peer: peer).id(peer.id)
+                // Tên nhóm đổi được: lấy bản mới nhất.
+                ChatView(model: model, peer: model.chats.first { $0.id == peer.id }?.peer ?? peer).id(peer.id)
             } else {
                 Text("Chọn một người để nhắn tin").foregroundStyle(.secondary)
             }
@@ -181,6 +186,7 @@ struct ChatView: View {
     @State private var pickingFile = false
     @State private var replyingId: String?
     @State private var forwarding: ChatLine?
+    @State private var showingGroup = false
     @FocusState private var typingFocused: Bool
     @Environment(\.controlActiveState) private var windowState
 
@@ -235,7 +241,7 @@ struct ChatView: View {
                 HStack {
                     Image(systemName: "arrowshape.turn.up.left")
                     VStack(alignment: .leading) {
-                        Text("Trả lời \(replying.kind == .mine ? "chính bạn" : peer.display_name)").font(.caption.bold())
+                        Text("Trả lời \(replying.kind == .mine ? "chính bạn" : replying.sender.flatMap { chat?.name(of: $0) } ?? peer.display_name)").font(.caption.bold())
                         Text(replying.text).font(.caption).lineLimit(1)
                     }
                     Spacer()
@@ -245,6 +251,9 @@ struct ChatView: View {
                 }
                 .padding(.horizontal, 12).padding(.top, 6)
             }
+            if chat?.left == true {
+                Text("Bạn không còn trong nhóm này").foregroundStyle(.secondary).padding(8)
+            }
             HStack {
                 Button { pickingFile = true } label: { Image(systemName: "paperclip") }
                     .help("Gửi ảnh hoặc file")
@@ -252,11 +261,12 @@ struct ChatView: View {
                     .focused($typingFocused)
                     .onSubmit(send)
                     .onChange(of: draft) {
-                        if !draft.isEmpty, chat?.pending == false { model.userIsTyping(to: peer.id) }
+                        if !draft.isEmpty, chat?.pending == false, chat?.isGroup == false { model.userIsTyping(to: peer.id) }
                     }
                 Button("Gửi", action: send).disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             .padding(8)
+            .disabled(chat?.left == true)
         }
         .navigationTitle(peer.display_name)
         .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.item]) { result in
@@ -266,12 +276,17 @@ struct ChatView: View {
         .onChange(of: chat?.unread, initial: true) { markRead() }
         .onChange(of: windowState) { markRead() }
         .toolbar {
-            if chat?.safetyNumber != nil {
-                Button("Mã an toàn") { showingNumber = true }
+            if chat?.isGroup == true {
+                if chat?.left != true { Button("Thành viên") { showingGroup = true } }
+            } else {
+                if chat?.safetyNumber != nil {
+                    Button("Mã an toàn") { showingNumber = true }
+                }
+                friendButtons
             }
-            friendButtons
         }
         .sheet(isPresented: $showingNumber) { safetySheet }
+        .sheet(isPresented: $showingGroup) { GroupSheet(model: model, groupId: peer.id) }
         .sheet(item: $forwarding) { ForwardSheet(model: model, line: $0) }
     }
 
@@ -321,6 +336,9 @@ struct ChatView: View {
         HStack {
             if line.kind != .theirs { Spacer(minLength: 40) }
             VStack(alignment: .trailing, spacing: 2) {
+                if line.kind == .theirs, let sender = line.sender {
+                    Text(chat?.name(of: sender) ?? "Thành viên cũ").font(.caption.bold()).foregroundStyle(.secondary)
+                }
                 if line.kind == .notice {
                     Text(line.text).font(.caption).foregroundStyle(.secondary)
                 } else {
@@ -376,7 +394,9 @@ struct ChatView: View {
         return HStack(spacing: 6) {
             Rectangle().fill(.blue).frame(width: 3)
             VStack(alignment: .leading) {
-                Text(mine ? "Bạn" : peer.display_name).font(.caption.bold())
+                Text(mine ? "Bạn" : chat?.isGroup == true
+                    ? chat?.name(of: original?.sender ?? quote.from) ?? "Thành viên cũ" : peer.display_name)
+                    .font(.caption.bold())
                 Text(original?.text ?? quote.text).font(.caption).lineLimit(2)
             }
         }
@@ -389,7 +409,7 @@ struct ChatView: View {
     }
 
     @ViewBuilder private func actions(_ line: ChatLine) -> some View {
-        let sent = line.seq != nil && line.recalled != true
+        let sent = line.seq != nil && line.recalled != true && chat?.left != true
         if sent {
             Button("Trả lời") {
                 replyingId = line.id
@@ -459,6 +479,111 @@ struct ChatView: View {
     }
 }
 
+struct NewGroupSheet: View {
+    @Bindable var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var chosen: Set<String> = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Tạo nhóm").font(.headline)
+            TextField("Tên nhóm", text: $name)
+            if model.friends.friends.isEmpty {
+                Text("Cần có bạn bè để tạo nhóm").foregroundStyle(.secondary)
+            }
+            List(model.friends.friends) { user in
+                Toggle(isOn: Binding(
+                    get: { chosen.contains(user.id) },
+                    set: { if $0 { chosen.insert(user.id) } else { chosen.remove(user.id) } })) {
+                    HStack {
+                        Avatar(user: user, size: 24)
+                        Text(user.display_name)
+                    }
+                }
+            }
+            .frame(height: 240)
+            HStack {
+                Spacer()
+                Button("Huỷ") { dismiss() }
+                Button("Tạo") {
+                    let (name, members) = (name, Array(chosen))
+                    model.perform { model.selected = try await model.session?.createGroup(name: name, members: members) }
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || chosen.isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 360)
+    }
+}
+
+/// Danh sách thành viên; quản trị đổi tên, thêm và xoá người.
+struct GroupSheet: View {
+    @Bindable var model: AppModel
+    let groupId: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+
+    private var chat: Chat? { model.chats.first { $0.id == groupId } }
+
+    var body: some View {
+        let members = chat?.members ?? []
+        let me = model.session?.me.id ?? ""
+        let admin = members.contains { $0.id == me && $0.admin }
+        let others = model.friends.friends.filter { friend in !members.contains { $0.id == friend.id } }
+        VStack(alignment: .leading, spacing: 12) {
+            Text("\(chat?.peer.display_name ?? "") (\(members.count) người)").font(.headline)
+            if admin {
+                HStack {
+                    TextField("Tên mới", text: $name)
+                    Button("Đổi tên") { act { try await $0.renameGroup(groupId, to: name) } }
+                        .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+            List(members) { member in
+                HStack {
+                    Avatar(user: User(id: member.id, display_name: member.display_name), size: 24)
+                    Text(member.id == me ? "\(member.display_name) (bạn)" : member.display_name)
+                    if member.admin { Text("Quản trị").font(.caption).foregroundStyle(.secondary) }
+                    Spacer()
+                    if admin && member.id != me {
+                        Button("Xoá", role: .destructive) { act { try await $0.removeMember(member.id, from: groupId) } }
+                    }
+                }
+            }
+            .frame(height: 220)
+            HStack {
+                if admin && !others.isEmpty {
+                    Menu("Thêm bạn bè") {
+                        ForEach(others) { user in
+                            Button(user.display_name) { act { try await $0.addMember(user.id, to: groupId) } }
+                        }
+                    }
+                    .fixedSize()
+                }
+                Button("Rời nhóm", role: .destructive) {
+                    act { try await $0.removeMember(me, from: groupId) }
+                    dismiss()
+                }
+                Spacer()
+                Button("Đóng") { dismiss() }
+            }
+            if let error = model.error { Text(error).font(.caption).foregroundStyle(.red) }
+        }
+        .padding(20)
+        .frame(width: 400)
+    }
+
+    private func act(_ work: @escaping (Session) async throws -> Void) {
+        model.perform {
+            if let session = model.session { try await work(session) }
+        }
+    }
+}
+
 /// Chữ cái đầu của tên trên nền màu, giữ nguyên màu cho mỗi người.
 struct Avatar: View {
     let user: User
@@ -483,7 +608,7 @@ struct ForwardSheet: View {
 
     private var targets: [User] {
         var seen = Set(model.blocked.map(\.id))
-        return (model.chats.map(\.peer) + model.friends.friends).filter { seen.insert($0.id).inserted }
+        return (model.chats.filter { $0.left != true }.map(\.peer) + model.friends.friends).filter { seen.insert($0.id).inserted }
     }
 
     var body: some View {

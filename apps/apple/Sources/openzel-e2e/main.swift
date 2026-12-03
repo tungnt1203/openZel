@@ -387,6 +387,66 @@ for content in [Content.reply("x", Quote(id: "1", from: "2", text: "y")), .react
     check(Content(decoding: try content.encoded()) == content, "doc lai noi dung moi: \(content)")
 }
 
+// Chat nhom: tao, nhan, them nguoi, thu hoi, gui file, xoa nguoi.
+try await a.addFriend(c.me.id)
+try await c.addFriend(a.me.id)
+let group = try await a.createGroup(name: "Nhom thu", members: [bUser.id])
+try await a.send("chao nhom", to: group)
+await eventually("B nhan tin nhom") {
+    try? await b.sync()
+    return await texts(b, group.id) == ["chao nhom"]
+}
+check(await chat(b, group.id)?.lines.last?.sender == a.me.id, "tin nhom co nguoi gui")
+check(await chat(b, group.id)?.members?.count == 2, "danh sach thanh vien")
+try await b.send("chao lai", to: group)
+await eventually("A nhan trong nhom") { await texts(a, group.id).last == "chao lai" }
+
+try await c.connect()
+try await a.addMember(c.me.id, to: group.id)
+await eventually("C vao nhom") {
+    try? await c.sync()
+    return await chat(c, group.id)?.members?.count == 3
+}
+try await a.send("co C roi", to: group)
+await eventually("C doc duoc tin moi, khong thay tin cu") {
+    try? await c.sync()
+    return await texts(c, group.id) == ["co C roi"]
+}
+await eventually("B cung nhan") { await texts(b, group.id).last == "co C roi" }
+let fromA = await chat(c, group.id)!.lines.last!
+try await c.recall(fromA.id, peer: group)
+try await c.react("👍", to: fromA.id, peer: group)
+await eventually("khong thu hoi duoc tin nguoi khac trong nhom") {
+    let target = await line(b, group.id, fromA.id)
+    return target?.reactions == [c.me.id: "👍"] && target?.recalled != true
+}
+try await c.sendFile(secret, name: "nhom.txt", to: group)
+await eventually("B nhan file nhom") { await lastFile(b, group.id)?.name == "nhom.txt" }
+check(try await b.fileData(await lastFile(b, group.id)!) == secret, "B tai duoc file nhom")
+
+try await a.renameGroup(group.id, to: "Ten moi")
+await eventually("B thay ten moi") { await chat(b, group.id)?.peer.display_name == "Ten moi" }
+try await a.removeMember(c.me.id, from: group.id)
+try await a.send("khong co C", to: group)
+check(await chat(a, group.id)?.lines.last?.seq != nil, "gui duoc ngay sau khi xoa nguoi")
+await eventually("B nhan sau khi xoa C") { await texts(b, group.id).last == "khong co C" }
+try await c.sync()
+check(await chat(c, group.id)?.left == true, "C biet minh khong con trong nhom")
+check(await !texts(c, group.id).contains("khong co C"), "C khong nhan tin moi")
+do {
+    try await c.send("van gui", to: group)
+    check(false, "nguoi bi xoa khong gui duoc")
+} catch { check((error as? APIError)?.code == "cannot_send", "nguoi bi xoa khong gui duoc") }
+
+try await a.addMember(c.me.id, to: group.id)
+try await c.sync()
+try await a.send("C quay lai", to: group)
+await eventually("C vao lai doc duoc tin moi") {
+    try? await c.sync()
+    let all = await texts(c, group.id)
+    return all.last == "C quay lai" && !all.contains("khong co C")
+}
+
 try await b.block(a.me.id)
 try await a.send("bi chan", to: bUser)
 check(await chat(a, bUser.id)?.lines.last?.failed == "cannot_send", "bi chan thi tin bao loi")
