@@ -35,6 +35,14 @@ pub struct Handshake {
     pub group_info: Vec<u8>,
 }
 
+/// Commit thêm thiết bị, kèm `welcome` cho các thiết bị đó.
+#[derive(uniffi::Record)]
+pub struct Addition {
+    pub commit: Vec<u8>,
+    pub welcome: Vec<u8>,
+    pub group_info: Vec<u8>,
+}
+
 #[derive(uniffi::Enum, Debug, PartialEq)]
 pub enum Incoming {
     Application { plaintext: Vec<u8> },
@@ -214,6 +222,40 @@ impl Device {
             message: welcome.tls_serialize_detached().map_err(mls)?,
             group_info: inner.group_info(&group)?,
         })
+    }
+
+    /// Thêm thiết bị vào nhóm đã có. Thiết bị đã ở trong nhóm thì bỏ qua;
+    /// trả `None` nếu không còn ai để thêm.
+    pub fn add_members(
+        &self,
+        conversation_id: String,
+        key_packages: Vec<Vec<u8>>,
+    ) -> Result<Option<Addition>, CoreError> {
+        let inner = self.inner.lock().map_err(mls)?;
+        let mut group = inner.group(&conversation_id)?;
+        let present: Vec<Vec<u8>> = group.members().map(|m| m.signature_key).collect();
+        let mut invited = Vec::new();
+        for data in &key_packages {
+            let package = KeyPackageIn::tls_deserialize_exact(data)
+                .map_err(mls)?
+                .validate(inner.provider.crypto(), ProtocolVersion::Mls10)
+                .map_err(mls)?;
+            if !present.iter().any(|key| key == package.leaf_node().signature_key().as_slice()) {
+                invited.push(package);
+            }
+        }
+        if invited.is_empty() {
+            return Ok(None);
+        }
+        let (commit, welcome, _) = group
+            .add_members(&inner.provider, &inner.signer, &invited)
+            .map_err(mls)?;
+        group.merge_pending_commit(&inner.provider).map_err(mls)?;
+        Ok(Some(Addition {
+            commit: commit.tls_serialize_detached().map_err(mls)?,
+            welcome: welcome.tls_serialize_detached().map_err(mls)?,
+            group_info: inner.group_info(&group)?,
+        }))
     }
 
     /// Bỏ nhóm tự tạo, dùng khi server trả `group_exists`.

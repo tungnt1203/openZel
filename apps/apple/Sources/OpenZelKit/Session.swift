@@ -55,6 +55,7 @@ private struct Frame: Encodable {
     let epoch: UInt64
     let ciphertext: Data
     var group_info: Data?
+    var welcome: Data?
 }
 
 private struct ServerFrame: Decodable {
@@ -303,7 +304,36 @@ public final class Session: @unchecked Sendable {
 
     public func addMember(_ userId: String, to groupId: String) async throws {
         _ = try await api.request("POST", "/v1/groups/\(groupId)/members", body: ["user_id": userId])
-        try await sync()
+        // Thêm luôn vào nhóm mã hoá, để họ đọc được tin gửi trong lúc đang offline.
+        // Không được thì máy của họ vẫn tự vào khi kết nối.
+        do {
+            try await queue.run { [self] in
+                try await syncLocked()
+                try await invite(userId, to: groupId)
+            }
+        } catch { print("invite \(groupId): \(error)") }
+    }
+
+    private func invite(_ userId: String, to chatId: String) async throws {
+        guard data.chats[chatId]?.joined == true else { return }
+        let packages = try await claimKeyPackages(userId)
+        for attempt in 1... {
+            let before = try device.exportState()
+            do {
+                let epoch = try device.epoch(conversationId: chatId)
+                // Họ đã tự vào trước thì không còn gì để thêm.
+                guard let added = try device.addMembers(conversationId: chatId, keyPackages: packages) else { break }
+                _ = try await transmit(Frame(
+                    to: chatId, client_msg_id: newId(), kind: "commit", epoch: epoch,
+                    ciphertext: added.commit, group_info: added.groupInfo, welcome: added.welcome))
+                break
+            } catch {
+                device = try Device.restore(state: before)
+                guard (error as? APIError)?.code == "stale_epoch", attempt < 3 else { throw error }
+                try await syncLocked()
+            }
+        }
+        try save()
     }
 
     /// Xoá người khác (quản trị), hoặc rời nhóm khi `userId` là mình.
@@ -510,6 +540,18 @@ public final class Session: @unchecked Sendable {
         let joined = data.chats[peerId]?.joined == true
         switch message.kind {
         case "welcome":
+            if isGroup(peerId) && joined {
+                // Welcome cho người mới. Chỉ dùng nếu máy này đã tụt lại và được mời.
+                guard let epoch = try? device.epoch(conversationId: group), epoch < message.epoch,
+                      let before = try? device.exportState()
+                else { return }
+                try? device.discardGroup(conversationId: group)
+                if (try? device.join(welcome: message.ciphertext)) == nil,
+                   let restored = try? Device.restore(state: before) {
+                    device = restored
+                }
+                return
+            }
             try? device.discardGroup(conversationId: group)
             // Welcome không mời thiết bị này sẽ lỗi, sau đó `rejoin` lo.
             data.chats[peerId]?.joined = (try? device.join(welcome: message.ciphertext)) != nil

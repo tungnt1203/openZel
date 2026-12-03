@@ -84,6 +84,7 @@ Nhóm là một dòng `conversations` không có `user_low`, `user_high`, có `n
 - Gửi tin: `to` là id nhóm. Mã nhóm MLS cũng là id nhóm
 - Quản trị cuối cùng rời thì người vào sớm nhất lên thay; không còn ai thì xoá nhóm
 - Người vào sau chỉ lấy được tin sau `joined_seq`
+- Frame `send` kiểu `commit` thêm người kèm `welcome` (base64). Server lưu commit rồi `welcome` liền sau. Máy đã ở trong nhóm bỏ qua `welcome` đó
 - Đổi thành viên hoặc tên: server đẩy `{"type":"changed"}`, app đồng bộ lại
 - Sau khi xoá người, `stale` bật: tin thường bị trả `stale_epoch` cho tới khi có commit xoá lá của họ
 - File: `POST /files?to={id nhóm}`

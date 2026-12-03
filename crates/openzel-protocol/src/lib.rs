@@ -140,6 +140,9 @@ pub enum ClientFrame {
         epoch: i64,
         ciphertext: String,
         group_info: Option<String>,
+        /// Chỉ cho commit thêm người vào nhóm chat.
+        #[serde(default)]
+        welcome: Option<String>,
     },
     /// "Đang gõ": chuyển tiếp ngay, không lưu, không trả lời.
     Typing { to: Uuid },

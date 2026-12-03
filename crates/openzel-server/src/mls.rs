@@ -72,6 +72,7 @@ pub(crate) fn new_group(
 /// Trả `true` nếu sau commit không còn lá nào ngoài `devices`.
 ///
 /// - thiết bị trong nhóm xoá những thiết bị không còn hoạt động;
+/// - thiết bị trong nhóm thêm thiết bị trong `devices`, nếu `may_add` (nhóm chat);
 /// - thiết bị ngoài nhóm tự thêm chính mình (external commit).
 pub(crate) fn commit(
     previous: &[u8],
@@ -79,6 +80,7 @@ pub(crate) fn commit(
     next: &[u8],
     sender: &Sender,
     devices: &Devices,
+    may_add: bool,
 ) -> Option<bool> {
     let provider = OpenMlsRustCrypto::default();
     let (mut group, _) = load(&provider, previous)?;
@@ -114,7 +116,8 @@ pub(crate) fn commit(
     // Lá giữ nguyên thì không đổi được danh tính; lá mới chỉ có thể là máy gửi.
     let added_ok = after.iter().all(|(key, identity)| match before.get(key) {
         Some(old) => old == identity,
-        None => external && key == sender.key,
+        None if external => key == sender.key,
+        None => may_add && belongs(devices, key, identity),
     });
     let removed_ok = before.keys().all(|key| after.contains_key(key) || !devices.contains_key(key));
     // `group_info` mới phải mô tả đúng nhóm sau commit.

@@ -203,7 +203,7 @@ pub(crate) async fn websocket(
 ) -> Result<Response, ApiError> {
     session.device_id.ok_or(NO_DEVICE)?;
     Ok(upgrade
-        .max_message_size(128 * 1024)
+        .max_message_size(512 * 1024)
         .on_upgrade(move |socket| serve(app, session, socket)))
 }
 
@@ -286,9 +286,9 @@ async fn typing(app: &App, session: &Session, to: Uuid) {
 }
 
 async fn handle(app: &App, session: &Session, text: &str) -> Option<ServerFrame> {
-    let (to, client_msg_id, kind, epoch, ciphertext, group_info) = match serde_json::from_str(text) {
-        Ok(ClientFrame::Send { to, client_msg_id, kind, epoch, ciphertext, group_info }) => {
-            (to, client_msg_id, kind, epoch, ciphertext, group_info)
+    let (to, client_msg_id, kind, epoch, ciphertext, group_info, welcome) = match serde_json::from_str(text) {
+        Ok(ClientFrame::Send { to, client_msg_id, kind, epoch, ciphertext, group_info, welcome }) => {
+            (to, client_msg_id, kind, epoch, ciphertext, group_info, welcome)
         }
         Ok(ClientFrame::Typing { to }) => {
             typing(app, session, to).await;
@@ -296,26 +296,28 @@ async fn handle(app: &App, session: &Session, text: &str) -> Option<ServerFrame>
         }
         Err(_) => return Some(ServerFrame::Error { client_msg_id: None, code: "invalid".into() }),
     };
-    let outgoing = Outgoing { to, client_msg_id, kind, epoch, ciphertext, group_info };
+    let outgoing = Outgoing { to, client_msg_id, kind, epoch, ciphertext, group_info, welcome };
     let stored = match groups::is_group(app, to).await {
         Ok(true) => groups::store(app, session, outgoing).await.map(|(seq, delivery)| match delivery {
-            Some((message, members)) => (to, seq, Some((message, members))),
+            Some((messages, members)) => (to, seq, Some((messages, members))),
             None => (to, seq, None),
         }),
         Ok(false) => store(app, session, outgoing)
             .await
-            .map(|(id, seq, message)| (id, seq, message.map(|m| (m, vec![to, session.user_id])))),
+            .map(|(id, seq, message)| (id, seq, message.map(|m| (vec![m], vec![to, session.user_id])))),
         Err(e) => Err(e.into()),
     };
     Some(match stored {
         Ok((conversation_id, seq, delivery)) => {
             // Chỉ đẩy tin sau khi transaction đã commit.
-            if let Some((message, recipients)) = delivery {
+            if let Some((messages, recipients)) = delivery {
                 // Tới mọi thiết bị của người nhận, và máy khác của người gửi.
-                let frame = json(&ServerFrame::Message(message));
-                for user in recipients {
-                    let skip: &[u8] = if user == session.user_id { &session.token_hash } else { &[] };
-                    app.hub.push(user, &frame, skip);
+                for message in messages {
+                    let frame = json(&ServerFrame::Message(message));
+                    for user in &recipients {
+                        let skip: &[u8] = if *user == session.user_id { &session.token_hash } else { &[] };
+                        app.hub.push(*user, &frame, skip);
+                    }
                 }
             }
             ServerFrame::Ack { client_msg_id, conversation_id, seq }
@@ -340,6 +342,7 @@ pub(crate) struct Outgoing {
     pub epoch: i64,
     pub ciphertext: String,
     pub group_info: Option<String>,
+    pub welcome: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -357,6 +360,10 @@ async fn store(
     msg: Outgoing,
 ) -> Result<(Uuid, i64, Option<Message>), Failure> {
     let me = session.user_id;
+    // Chat 1-1 không thêm người bằng commit.
+    if msg.welcome.is_some() {
+        return Err("invalid".into());
+    }
     let ciphertext = decode(&msg.ciphertext, MAX_CIPHERTEXT).ok_or("invalid")?;
     let group_info = match (msg.kind, &msg.group_info) {
         (MessageKind::Application | MessageKind::Receipt, _) => None,
@@ -474,7 +481,7 @@ async fn store(
                 .bind(conversation)
                 .fetch_one(&mut *tx)
                 .await?;
-            mls::commit(&previous, &ciphertext, info, &sender, &devices).map(|_| ())
+            mls::commit(&previous, &ciphertext, info, &sender, &devices, false).map(|_| ())
         };
         valid.ok_or("invalid_commit")?;
     }

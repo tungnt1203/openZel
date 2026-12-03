@@ -52,7 +52,8 @@ Server dựng cây khoá công khai từ `group_info` đang lưu rồi áp commi
 Server quyết định thành viên; các máy làm cho nhóm MLS khớp theo.
 
 - Tạo nhóm: người tạo gửi Welcome cho mọi thiết bị lấy được KeyPackage
-- Thêm người: máy của họ tự vào bằng external commit khi kết nối. Tin gửi trước lúc đó họ không đọc được, kể cả khi đã được thêm
+- Thêm người: máy của quản trị lấy KeyPackage và thêm họ vào nhóm ngay, nên họ đọc được tin gửi từ lúc đó dù đang offline. Không làm được (mất mạng, họ hết khoá) thì máy của họ tự vào bằng external commit khi kết nối, và không đọc được tin trước đó
+- Server cho thành viên nhóm chat commit thêm thiết bị đang hoạt động của thành viên. Chat 1-1 thì không
 - Xoá người: máy bất kỳ còn lại commit xoá lá của họ trước khi gửi tin tiếp
 - Server độc hại có thể tự thêm thành viên. Nhóm chưa có mã an toàn nên chưa phát hiện được ngoài danh sách thành viên
 
