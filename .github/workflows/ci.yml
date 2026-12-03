@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      db:
+        image: postgres:17
+        env:
+          POSTGRES_USER: openzel
+          POSTGRES_PASSWORD: openzel-dev
+          POSTGRES_DB: openzel
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U openzel"
+          --health-interval 2s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - run: cargo test --workspace --locked
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      DATABASE_URL: postgres://openzel@127.0.0.1:5433/openzel
+      OPENZEL_ADDR: 127.0.0.1:18080
+      OPENZEL_URL: http://127.0.0.1:18080
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - name: Start PostgreSQL
+        run: |
+          brew install postgresql@17
+          bin="$(brew --prefix postgresql@17)/bin"
+          "$bin/initdb" -D "$RUNNER_TEMP/db" -U openzel --auth=trust
+          "$bin/pg_ctl" -D "$RUNNER_TEMP/db" -o "-p 5433 -k $RUNNER_TEMP" -l "$RUNNER_TEMP/db.log" -w start
+          "$bin/createdb" -h 127.0.0.1 -p 5433 -U openzel openzel
+      - run: apps/apple/build.sh
+      - name: End-to-end check
+        run: |
+          cargo build --locked -p openzel-server
+          target/debug/openzel-server > "$RUNNER_TEMP/server.log" 2>&1 &
+          curl -s -o /dev/null --retry 30 --retry-connrefused --retry-delay 1 "$OPENZEL_URL/"
+          apps/apple/.build/debug/openzel-e2e
+      - if: failure()
+        run: cat "$RUNNER_TEMP/server.log" "$RUNNER_TEMP/db.log" || true
