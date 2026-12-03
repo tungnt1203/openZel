@@ -288,6 +288,44 @@ public final class Session: @unchecked Sendable {
         try? await socket?.send(.string(text))
     }
 
+    // MARK: - Hồ sơ
+
+    public func profiles(_ ids: [String]) async throws -> [Profile] {
+        var result: [Profile] = []
+        for start in stride(from: 0, to: ids.count, by: 200) {
+            let batch = Array(ids[start..<min(start + 200, ids.count)])
+            let page: [Profile] = try await api.post("/v1/profiles", body: ["ids": batch])
+            result += page
+        }
+        return result
+    }
+
+    public func updateProfile(name: String, bio: String, gender: String?, birthday: String?) async throws {
+        struct Update: Encodable {
+            let display_name: String
+            let bio: String
+            let gender: String?
+            let birthday: String?
+        }
+        _ = try await api.request(
+            "PUT", "/v1/profile", body: Update(display_name: name, bio: bio, gender: gender, birthday: birthday))
+    }
+
+    /// Ảnh được cắt vuông, thu nhỏ và ghi lại (bỏ vị trí, thông tin máy). `nil` là xoá ảnh.
+    public func setAvatar(_ contents: Data?) async throws {
+        if let contents {
+            _ = try await api.raw("PUT", "/v1/profile/avatar", body: try Files.avatar(contents))
+        } else {
+            _ = try await api.request("DELETE", "/v1/profile/avatar")
+        }
+    }
+
+    public func avatar(_ userId: String) async throws -> Data {
+        // Id đến từ server, vẫn chỉ nhận đúng dạng UUID trước khi ghép vào đường dẫn.
+        guard UUID(uuidString: userId) != nil else { throw APIError("not_found") }
+        return try await api.raw("GET", "/v1/users/\(userId)/avatar")
+    }
+
     // MARK: - Nhóm
 
     /// Tạo nhóm rồi lập nhóm mã hoá ngay. Chỉ thêm được bạn bè.

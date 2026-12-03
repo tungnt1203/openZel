@@ -43,6 +43,41 @@ enum Files {
         return data
     }
 
+    static let avatarSize = 256
+
+    /// Cắt vuông ở giữa, thu về 256 điểm, nền trắng, ghi lại thành JPEG.
+    static func avatar(_ data: Data) throws -> Data {
+        let bad = APIError("invalid_avatar")
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 1024,
+        ]
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        else { throw bad }
+        let side = min(image.width, image.height)
+        let crop = CGRect(x: (image.width - side) / 2, y: (image.height - side) / 2, width: side, height: side)
+        let target = CGRect(x: 0, y: 0, width: avatarSize, height: avatarSize)
+        guard let square = image.cropping(to: crop),
+              let context = CGContext(
+                data: nil, width: avatarSize, height: avatarSize, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        else { throw bad }
+        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        context.fill(target)
+        context.interpolationQuality = .high
+        context.draw(square, in: target)
+        let output = NSMutableData()
+        guard let result = context.makeImage(),
+              let destination = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil)
+        else { throw bad }
+        CGImageDestinationAddImage(
+            destination, result, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { throw bad }
+        return output as Data
+    }
+
     /// Bỏ vị trí và các thông tin kèm theo ảnh, chỉ giữ hướng ảnh.
     /// Không phải ảnh tĩnh thì trả nguyên. Ảnh mà không làm sạch được thì báo lỗi.
     static func stripMetadata(_ data: Data) throws -> Data {

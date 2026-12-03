@@ -4,7 +4,7 @@ mod common;
 
 use axum::Router;
 use common::*;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 struct Person {
     id: String,
@@ -115,4 +115,47 @@ async fn new_invites_are_limited_per_day() {
     assert_eq!(add(&app, &a, &targets[20]).await.0, 429);
     // Mời lại người đã mời không bị tính.
     assert_eq!(add(&app, &a, &targets[0]).await.0, 200);
+}
+
+#[tokio::test]
+async fn profile_visibility_and_validation() {
+    let (app, _) = app().await;
+    let mut people = Vec::new();
+    for _ in 0..2 {
+        let phone = new_phone();
+        let (_, user) = register(&app, &phone).await;
+        let (_, session) = login(&app, &phone, "mat-khau-tot").await;
+        people.push((user["id"].as_str().unwrap().to_string(), session["token"].as_str().unwrap().to_string()));
+    }
+    let (a, b) = (&people[0], &people[1]);
+    let update = |body| call(&app, "PUT", "/v1/profile", Some(&a.1), body);
+    let good = json!({"display_name": " Tùng ", "bio": "xin chào", "gender": "male", "birthday": "2001-03-12"});
+    assert_eq!(update(good).await.0, 204);
+    for (bad, code) in [
+        (json!({"display_name": ""}), "invalid_display_name"),
+        (json!({"display_name": "A", "bio": "x".repeat(151)}), "invalid_bio"),
+        (json!({"display_name": "A", "gender": "x"}), "invalid_gender"),
+        (json!({"display_name": "A", "birthday": "2001-02-30"}), "invalid_birthday"),
+        (json!({"display_name": "A", "birthday": "2999-01-01"}), "invalid_birthday"),
+        (json!({"display_name": "A", "birthday": "hom qua"}), "invalid_birthday"),
+    ] {
+        let r = update(bad).await;
+        assert_eq!((r.0, r.1["code"].as_str()), (400, Some(code)), "{}", r.1);
+    }
+
+    let see = || async {
+        call(&app, "POST", "/v1/profiles", Some(&b.1), json!({"ids": [a.0]})).await.1[0].clone()
+    };
+    // Người lạ không thấy giới tính và ngày sinh.
+    let p = see().await;
+    assert_eq!((p["display_name"].as_str(), p["bio"].as_str()), (Some("Tùng"), Some("xin chào")));
+    assert!(p["gender"].is_null() && p["birthday"].is_null());
+    call(&app, "POST", &format!("/v1/friends/{}", b.0), Some(&a.1), json!(null)).await;
+    call(&app, "POST", &format!("/v1/friends/{}", a.0), Some(&b.1), json!(null)).await;
+    let p = see().await;
+    assert_eq!((p["gender"].as_str(), p["birthday"].as_str()), (Some("male"), Some("2001-03-12")));
+    // Chặn thì chỉ còn tên.
+    call(&app, "PUT", &format!("/v1/blocks/{}", b.0), Some(&a.1), json!(null)).await;
+    let p = see().await;
+    assert_eq!((p["bio"].as_str(), p["birthday"].is_null()), (Some(""), true));
 }

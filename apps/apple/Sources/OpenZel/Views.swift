@@ -45,6 +45,7 @@ struct MainView: View {
     @State private var query = ""
     @State private var showingDevices = false
     @State private var creatingGroup = false
+    @State private var editingProfile = false
 
     private var found: [Chat] {
         query.isEmpty ? model.chats : model.chats.filter {
@@ -82,6 +83,7 @@ struct MainView: View {
             }
         }
         .sheet(isPresented: $showingDevices) { devicesSheet }
+        .sheet(isPresented: $editingProfile) { EditProfileSheet(model: model) }
         .sheet(isPresented: $creatingGroup) { NewGroupSheet(model: model) }
     }
 
@@ -89,11 +91,13 @@ struct MainView: View {
     private var rail: some View {
         VStack(spacing: 8) {
             if let me = model.session?.me {
-                Avatar(user: me, size: 38)
+                Button { editingProfile = true } label: { Avatar(user: me, size: 38) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Hồ sơ của tôi")
                     .overlay(alignment: .bottomTrailing) {
                         Circle().fill(model.online ? .green : .gray).frame(width: 10, height: 10)
                     }
-                    .help(model.online ? "\(me.display_name): đang kết nối" : "\(me.display_name): mất kết nối")
+                    .help("\(model.myName): \(model.online ? "đang kết nối" : "mất kết nối"). Bấm để sửa hồ sơ")
                     .padding(.bottom, 12)
             }
             railButton(
@@ -288,6 +292,7 @@ struct ChatView: View {
     @State private var replyingId: String?
     @State private var forwarding: ChatLine?
     @State private var showingGroup = false
+    @State private var showingProfile = false
     @State private var recorder = VoiceRecorder()
     @FocusState private var typingFocused: Bool
     @Environment(\.controlActiveState) private var windowState
@@ -438,6 +443,10 @@ struct ChatView: View {
             if chat?.isGroup == true {
                 if chat?.left != true { Button("Thành viên") { showingGroup = true } }
             } else {
+                Button("Hồ sơ") {
+                    showingProfile = true
+                    model.perform { try await model.loadProfiles() }
+                }
                 if chat?.safetyNumber != nil {
                     Button("Mã an toàn") { showingNumber = true }
                 }
@@ -446,6 +455,7 @@ struct ChatView: View {
         }
         .sheet(isPresented: $showingNumber) { safetySheet }
         .sheet(isPresented: $showingGroup) { GroupSheet(model: model, groupId: peer.id) }
+        .sheet(isPresented: $showingProfile) { ProfileSheet(model: model, user: peer) }
         .sheet(item: $forwarding) { ForwardSheet(model: model, line: $0) }
     }
 
@@ -805,12 +815,23 @@ struct GroupSheet: View {
 struct Avatar: View {
     let user: User
     let size: CGFloat
+    @Environment(AppModel.self) private var model: AppModel?
 
     var body: some View {
+        if let image = model?.avatars[user.id] {
+            Image(nsImage: image).resizable().scaledToFill()
+                .frame(width: size, height: size)
+                .clipShape(Circle())
+        } else {
+            initial
+        }
+    }
+
+    private var initial: some View {
         let colors: [Color] = [.blue, .green, .orange, .pink, .purple, .teal, .indigo, .brown]
         let index = user.id.unicodeScalars.reduce(0) { $0 + Int($1.value) } % colors.count
         // Tên người Việt: tên gọi nằm cuối.
-        Text(user.display_name.split(separator: " ").last?.prefix(1).uppercased() ?? "?")
+        return Text(user.display_name.split(separator: " ").last?.prefix(1).uppercased() ?? "?")
             .font(.system(size: size * 0.45, weight: .semibold))
             .foregroundStyle(.white)
             .frame(width: size, height: size)

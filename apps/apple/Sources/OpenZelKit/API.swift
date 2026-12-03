@@ -23,6 +23,16 @@ public struct GroupMember: Codable, Hashable, Identifiable {
     public let admin: Bool
 }
 
+public struct Profile: Codable, Hashable, Sendable {
+    public let id: String
+    public let display_name: String
+    public let bio: String
+    /// Đổi mỗi lần đổi ảnh; `nil` là chưa có.
+    public let avatar: String?
+    public let gender: String?
+    public let birthday: String?
+}
+
 struct RemoteGroup: Codable {
     let id: String
     let name: String

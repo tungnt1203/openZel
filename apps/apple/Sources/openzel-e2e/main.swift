@@ -518,6 +518,28 @@ await eventually("C vao lai doc duoc tin moi") {
     return all.last == "C quay lai" && !all.contains("khong co C")
 }
 
+// Ho so va anh dai dien.
+try await a.updateProfile(name: "An Moi", bio: "xin chao", gender: "female", birthday: "2000-01-31")
+var seen = try await b.profiles([a.me.id, group.id])
+check(seen.count == 1 && seen[0].display_name == "An Moi" && seen[0].birthday == "2000-01-31", "ban be thay ho so")
+let big = jpegWithLocation()
+try await a.setAvatar(big)
+seen = try await b.profiles([a.me.id])
+check(seen[0].avatar != nil, "co phien ban anh")
+let picture = try await b.avatar(a.me.id)
+let pictureSource = CGImageSourceCreateWithData(picture as CFData, nil)!
+let pictureInfo = CGImageSourceCopyPropertiesAtIndex(pictureSource, 0, nil) as! [CFString: Any]
+check(pictureInfo[kCGImagePropertyPixelWidth] as? Int == 256 && pictureInfo[kCGImagePropertyPixelHeight] as? Int == 256,
+      "anh dai dien vuong 256")
+check(!hasLocation(picture), "anh dai dien khong con vi tri")
+do {
+    try await a.setAvatar(Data("khong phai anh".utf8))
+    check(false, "file khong phai anh bi tu choi")
+} catch { check((error as? APIError)?.code == "invalid_avatar", "file khong phai anh bi tu choi") }
+try await a.setAvatar(nil)
+seen = try await b.profiles([a.me.id])
+check(seen[0].avatar == nil, "xoa anh dai dien")
+check((try? await b.avatar(a.me.id)) == nil, "anh da xoa khong tai duoc")
 try await b.block(a.me.id)
 try await a.send("bi chan", to: bUser)
 check(await chat(a, bUser.id)?.lines.last?.failed == "cannot_send", "bi chan thi tin bao loi")

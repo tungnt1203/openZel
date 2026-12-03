@@ -14,7 +14,11 @@ struct OpenZelApp: App {
     var body: some Scene {
         WindowGroup("openZel") {
             Group {
-                if model.session == nil { LoginView(model: model) } else { MainView(model: model) }
+                if model.session == nil {
+                    LoginView(model: model)
+                } else {
+                    MainView(model: model).environment(model)
+                }
             }
             .frame(minWidth: 640, minHeight: 420)
         }

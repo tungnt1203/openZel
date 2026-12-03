@@ -70,6 +70,21 @@ Mã lỗi `stale_epoch`: client đồng bộ rồi mã hoá lại với `client_
 
 Mã lỗi khác: `no_group` (chưa có welcome), `pending_limit` (đã gửi 5 tin chưa được chấp nhận), `too_many_requests`, `unauthorized`, `invalid`, `internal`.
 
+## Hồ sơ
+**Không mã hoá đầu cuối:** server đọc được tên, giới thiệu, giới tính, ngày sinh và ảnh đại diện.
+
+| Method, đường dẫn | Việc |
+|---|---|
+| PUT /profile | đổi `{display_name, bio, gender, birthday}`; bỏ `gender`, `birthday` là xoá |
+| POST /profiles | hồ sơ của tối đa 200 id |
+| PUT, DELETE /profile/avatar | đặt (JPEG, tối đa 256 KB, 20 lần mỗi giờ) hoặc xoá ảnh |
+| GET /users/{user_id}/avatar | tải ảnh |
+
+- Ai biết id người dùng thì xem được tên, giới thiệu, ảnh; giới tính và ngày sinh chỉ bạn bè
+- Hai người chặn nhau chỉ còn thấy tên
+- App cắt ảnh vuông 256 điểm và ghi lại để bỏ thông tin kèm theo. Server chỉ kiểm tra đầu file JPEG
+- App hỏi hồ sơ mỗi lần làm mới; `avatar` đổi giá trị thì tải ảnh lại. Ảnh chỉ giữ trong bộ nhớ
+
 ## Chat nhóm
 Nhóm là một dòng `conversations` không có `user_low`, `user_high`, có `name` và `stale`. Thành viên ở bảng `group_members` (conversation_id, user_id, admin, joined_seq, joined_at).
 

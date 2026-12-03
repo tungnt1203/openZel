@@ -6,6 +6,7 @@ mod hub;
 mod limit;
 mod mls;
 mod phone;
+mod profile;
 mod social;
 
 use std::{net::SocketAddr, sync::Arc, time::Duration};
@@ -46,6 +47,7 @@ struct App {
     new_strangers: Arc<Limiter>,
     invites: Arc<Limiter>,
     new_groups: Arc<Limiter>,
+    avatar_uploads: Arc<Limiter>,
     hub: Arc<hub::Hub>,
     /// Dùng khi số không tồn tại, để thời gian trả lời không lộ điều đó.
     dummy_hash: Arc<str>,
@@ -73,6 +75,7 @@ pub fn router(db: PgPool) -> Router {
         new_strangers: Arc::new(Limiter::new(20, Duration::from_secs(24 * 60 * 60))),
         invites: Arc::new(Limiter::new(20, Duration::from_secs(24 * 60 * 60))),
         new_groups: Arc::new(Limiter::new(10, Duration::from_secs(24 * 60 * 60))),
+        avatar_uploads: Arc::new(Limiter::new(20, Duration::from_secs(60 * 60))),
         hub: Arc::default(),
         dummy_hash: hash_blocking("khong-phai-mat-khau-that").expect("argon2").into(),
     };
@@ -89,7 +92,16 @@ pub fn router(db: PgPool) -> Router {
         .route("/v1/groups/{id}/members/{user_id}", axum::routing::delete(groups::remove))
         .route("/v1/blocks", get(social::list_blocks))
         .route("/v1/blocks/{user_id}", put(social::block).delete(social::unblock))
+        .route("/v1/profile", put(profile::update))
+        .route("/v1/profiles", post(profile::list))
+        .route("/v1/users/{user_id}/avatar", get(profile::avatar))
         .layer(DefaultBodyLimit::max(8 * 1024))
+        .route(
+            "/v1/profile/avatar",
+            put(profile::set_avatar)
+                .delete(profile::remove_avatar)
+                .layer(DefaultBodyLimit::max(profile::MAX_AVATAR)),
+        )
         .route("/v1/devices", get(devices::list))
         .route("/v1/devices/current", put(devices::register))
         .route("/v1/devices/{id}", axum::routing::delete(devices::remove))
