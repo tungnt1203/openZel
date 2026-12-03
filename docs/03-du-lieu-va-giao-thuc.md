@@ -47,6 +47,8 @@ Chặn thì xoá luôn kết bạn và lời mời giữa hai người. Khi mộ
 | DELETE /blocks/{user_id} | bỏ chặn |
 | GET /conversations/{id}/group-info | GroupInfo mới nhất, chỉ cho thành viên hội thoại |
 | GET /conversations/{id}/messages?after=&before=&limit= | lịch sử, limit tối đa 100 |
+| POST /files?to={user_id} | tải lên bản mã của file, trả `id` |
+| GET /files/{id} | tải bản mã, chỉ cho thành viên hội thoại |
 
 ## WebSocket (`/v1/ws`)
 Xác thực bằng header `Authorization`, không đưa token lên URL.
@@ -95,6 +97,20 @@ Bản rõ của tin `application`, nằm trong phần mã hoá, là JSON:
 **Đã xem:** tin `kind` = `receipt`, bản rõ `{"v":1,"type":"read","seq":42}`, mã hoá và lưu như tin thường. Server biết đó là "đã xem" nhưng không biết mốc. Không tính vào giới hạn tin chờ, có hạn mức riêng 60 mỗi phút. Chỉ nhận khi cả hai đã chấp nhận cuộc chat. App cho tắt; khi tắt thì các thiết bị khác của mình cũng không đồng bộ được trạng thái đã đọc.
 
 **Đang gõ:** gửi `{"type":"typing","to":"<user_id>"}`, người kia nhận `{"type":"typing","from":"<user_id>"}`. Không lưu, không mã hoá (không có nội dung), không trả lời. Server bỏ qua nếu một bên chưa chấp nhận hoặc đã chặn. App gửi nhiều nhất 3 giây một lần và hiện trong 5 giây.
+
+## File
+App mã hoá file bằng AES-256-GCM với khoá ngẫu nhiên (dạng nonce, bản mã, thẻ), tải lên, rồi gửi tin `application` mang khoá:
+
+```json
+{"v":1,"type":"file","file":{"id":"<uuid>","key":"<base64>","sha256":"<base64 của bản mã>","name":"...","size":123}}
+```
+
+- Nội dung tối đa 25 MB; mỗi người tải lên tổng cộng 1 GB; 60 lần mỗi giờ
+- Chỉ tải lên được khi người nhận đã chấp nhận cuộc chat (`not_accepted`)
+- Server biết ai gửi, cho hội thoại nào, kích thước và lúc nào
+- Server giữ không thời hạn, trong thư mục `OPENZEL_FILES_DIR`. Chưa dọn file không được tin nào dùng
+- App kiểm tra mã băm trước khi giải mã, chỉ nhận `id` dạng UUID
+- Ảnh tĩnh được ghi lại để bỏ vị trí và thông tin kèm theo. Video và file khác gửi nguyên
 
 ## Đồng bộ lại
 Mở WebSocket trước và giữ tạm tin đến, sau đó gọi GET /conversations, tải phần thiếu bằng `after`, rồi gộp và loại trùng theo (conversation_id, seq).

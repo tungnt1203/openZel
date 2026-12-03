@@ -14,6 +14,7 @@ final class AppModel {
     var error: String?
     var busy = false
     var online = false
+    var uploading = 0
     /// Người đang gõ, kèm thời điểm hết hiển thị.
     var typing: [String: Date] = [:]
     var sendsReadReceipts = UserDefaults.standard.object(forKey: "readReceipts") as? Bool ?? true {
@@ -60,6 +61,11 @@ final class AppModel {
             "too_many_requests": "Thao tác quá nhanh, thử lại sau",
             "device_limit": "Tài khoản đã đủ 5 thiết bị",
             "not_sent": "Chưa gửi được, hãy gửi lại",
+            "file_too_large": "File phải nhỏ hơn 25 MB và không rỗng",
+            "not_accepted": "Chỉ gửi được file khi người kia đã chấp nhận trò chuyện",
+            "quota_exceeded": "Đã hết dung lượng gửi file",
+            "bad_file": "File bị hỏng hoặc đã bị sửa",
+            "image_metadata": "Không xoá được thông tin trong ảnh nên chưa gửi",
             "already_open": "Tài khoản này đang mở ở một cửa sổ khác trên máy",
         ][code] ?? "Lỗi: \(code)"
     }
@@ -107,6 +113,19 @@ final class AppModel {
         Task {
             try? await Task.sleep(for: .seconds(5))
             if typing[peer] == until { typing[peer] = nil }
+        }
+    }
+
+    func sendFile(_ url: URL, to peer: User) {
+        perform { [self] in
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            // Xem kích thước trước, để không đọc cả file quá lớn vào bộ nhớ.
+            let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard size <= maxFileSize else { throw APIError("file_too_large") }
+            uploading += 1
+            defer { uploading -= 1 }
+            try await session?.sendFile(Data(contentsOf: url), name: url.lastPathComponent, to: peer)
         }
     }
 

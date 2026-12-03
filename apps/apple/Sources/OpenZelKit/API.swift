@@ -75,6 +75,29 @@ struct API {
         return (status, result.0)
     }
 
+    /// Gửi hoặc nhận dữ liệu nhị phân.
+    func raw(_ method: String, _ path: String, body: Data? = nil) async throws -> Data {
+        var request = URLRequest(url: URL(string: base.absoluteString + path)!)
+        request.httpMethod = method
+        request.timeoutInterval = 120
+        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        if body != nil { request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type") }
+        let result: (Data, URLResponse)
+        do {
+            if let body {
+                result = try await URLSession.shared.upload(for: request, from: body)
+            } else {
+                result = try await URLSession.shared.data(for: request)
+            }
+        } catch { throw APIError("offline") }
+        let status = (result.1 as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            let code = (try? JSONDecoder().decode([String: String].self, from: result.0))?["code"]
+            throw APIError(code ?? "http_\(status)")
+        }
+        return result.0
+    }
+
     func get<T: Decodable>(_ path: String) async throws -> T {
         try JSONDecoder().decode(T.self, from: try await request("GET", path).1)
     }

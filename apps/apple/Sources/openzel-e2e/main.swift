@@ -2,6 +2,8 @@
 // Cần server chạy sẵn. Không dùng Keychain, dữ liệu ghi vào thư mục tạm.
 import CryptoKit
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 import SQLite3
 @testable import OpenZelKit
 
@@ -139,6 +141,57 @@ await eventually("ca hai may bao chua doc") {
 }
 try await b.markRead(a.me.id)
 await eventually("may kia cung het chua doc") { await chat(newB, a.me.id)?.unread == nil }
+
+// Gui file: nguoi la chua duoc, da chap nhan thi duoc, anh bi bo vi tri.
+func jpegWithLocation() -> Data {
+    let context = CGContext(
+        data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    let output = NSMutableData()
+    let destination = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil)!
+    let gps: [CFString: Any] = [kCGImagePropertyGPSLatitude: 21.0, kCGImagePropertyGPSLatitudeRef: "N"]
+    CGImageDestinationAddImage(
+        destination, context.makeImage()!, [kCGImagePropertyGPSDictionary: gps] as CFDictionary)
+    CGImageDestinationFinalize(destination)
+    return output as Data
+}
+func hasLocation(_ data: Data) -> Bool {
+    let source = CGImageSourceCreateWithData(data as CFData, nil)!
+    let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as! [CFString: Any]
+    return properties[kCGImagePropertyGPSDictionary] != nil
+}
+func lastFile(_ session: Session, _ peer: String) async -> FileRef? {
+    await chat(session, peer)?.lines.last { $0.file != nil }?.file
+}
+
+try await a.addFriend(bUser.id)
+try await newB.addFriend(a.me.id)
+let secret = Data(String(repeating: "noi dung file bi mat ", count: 50_000).utf8)
+try await a.sendFile(secret, name: "ghi chu.txt", to: bUser)
+await eventually("ca hai may cua B nhan file") {
+    let one = await lastFile(b, a.me.id)
+    let two = await lastFile(newB, a.me.id)
+    return one?.name == "ghi chu.txt" && two == one
+}
+let received = await lastFile(b, a.me.id)!
+check(try await b.fileData(received) == secret, "tai va giai ma dung noi dung")
+let cached = root.appendingPathComponent("b/files/\(received.id)")
+check(try Data(contentsOf: cached).range(of: Data("noi dung file".utf8)) == nil, "ban luu tren may da ma hoa")
+try Data("bi sua".utf8).write(to: cached)
+check(try await b.fileData(received) == secret, "ban luu bi sua thi tai lai")
+let forged = FileRef(id: received.id, key: received.key, sha256: Data(count: 32), name: "x", size: 1)
+do {
+    _ = try await b.fileData(forged)
+    check(false, "file sai ma bam phai bi tu choi")
+} catch { check((error as? APIError)?.code == "bad_file", "file sai ma bam bi tu choi") }
+let escape = FileRef(id: "../../x", key: received.key, sha256: received.sha256, name: "x", size: 1)
+check((try? await b.fileData(escape)) == nil, "id file khong hop le bi tu choi")
+
+let photo = jpegWithLocation()
+check(hasLocation(photo), "anh mau co vi tri")
+try await b.sendFile(photo, name: "anh.jpg", to: a.me)
+await eventually("A nhan anh") { await lastFile(a, bUser.id)?.name == "anh.jpg" }
+check(!hasLocation(try await a.fileData(await lastFile(a, bUser.id)!)), "anh gui di khong con vi tri")
 
 // Go may thu nhat.
 try await newB.removeDevice(b.deviceId)

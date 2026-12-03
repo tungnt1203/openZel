@@ -1,5 +1,6 @@
 mod chat;
 mod devices;
+mod files;
 mod hub;
 mod limit;
 mod phone;
@@ -37,6 +38,9 @@ struct App {
     /// "Đã xem" và "đang gõ" có hạn mức riêng, không ăn vào hạn mức gửi tin.
     receipts: Arc<Limiter>,
     typing: Arc<Limiter>,
+    uploads: Arc<Limiter>,
+    /// Thư mục lưu file đã mã hoá.
+    files: Arc<std::path::Path>,
     new_strangers: Arc<Limiter>,
     invites: Arc<Limiter>,
     hub: Arc<hub::Hub>,
@@ -58,6 +62,11 @@ pub fn router(db: PgPool) -> Router {
         sends: Arc::new(Limiter::new(60, Duration::from_secs(60))),
         receipts: Arc::new(Limiter::new(60, Duration::from_secs(60))),
         typing: Arc::new(Limiter::new(30, Duration::from_secs(60))),
+        uploads: Arc::new(Limiter::new(60, Duration::from_secs(60 * 60))),
+        files: std::path::PathBuf::from(
+            std::env::var("OPENZEL_FILES_DIR").unwrap_or_else(|_| "data/files".into()),
+        )
+        .into(),
         new_strangers: Arc::new(Limiter::new(20, Duration::from_secs(24 * 60 * 60))),
         invites: Arc::new(Limiter::new(20, Duration::from_secs(24 * 60 * 60))),
         hub: Arc::default(),
@@ -86,6 +95,11 @@ pub fn router(db: PgPool) -> Router {
         .route("/v1/conversations/{id}/group-info", get(chat::group_info))
         .route("/v1/conversations/{id}/messages", get(chat::history))
         .route("/v1/ws", get(chat::websocket))
+        .route(
+            "/v1/files",
+            post(files::upload).layer(DefaultBodyLimit::max(files::MAX_FILE)),
+        )
+        .route("/v1/files/{id}", get(files::download))
         .with_state(app)
 }
 

@@ -4,7 +4,7 @@ Trạng thái: đã duyệt ngày 2026-12-03.
 
 Đã chốt: tối đa 5 thiết bị; thiết bị mới chưa nhận lịch sử cũ; cho tắt "đã xem"; file tối đa 25 MB, server giữ không thời hạn; nhóm tối đa 50 người, chỉ quản trị được thêm.
 
-Tiến độ: bước 0, 1 và 2 đã xong code và test, chờ người dùng thử app.
+Tiến độ: bước 0, 1, 2 và 3 đã xong code và test, chờ người dùng thử app.
 
 ## Thứ tự đề xuất
 

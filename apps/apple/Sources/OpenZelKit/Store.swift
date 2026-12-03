@@ -13,6 +13,7 @@ public struct ChatLine: Codable, Identifiable, Hashable {
     public var failed: String?
     /// Giờ server nhận tin; tin đang gửi dùng giờ của máy. Dữ liệu cũ không có.
     public var date: Date?
+    public var file: FileRef?
 }
 
 public struct Chat: Codable, Identifiable, Hashable {
@@ -121,6 +122,7 @@ final class FileLock {
 /// Chỉ dùng từ một chỗ tại một thời điểm (`Session.queue`).
 final class Store {
     let lock: FileLock
+    let directory: URL
     private let key: SymmetricKey
     private var db: OpaquePointer?
     private let legacy: URL
@@ -134,6 +136,7 @@ final class Store {
 
     init(directory: URL, userId: String, keys: KeyProvider) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        self.directory = directory
         lock = try FileLock(directory.appendingPathComponent("\(userId).lock"))
         key = try keys.key(for: userId)
         legacy = directory.appendingPathComponent("\(userId).bin")

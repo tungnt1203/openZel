@@ -341,3 +341,50 @@ async fn receipts_and_typing_only_between_accepted_users() {
     // Đang gõ không được lưu.
     assert_eq!(history(&s, &a, &conversation, 0).await.len(), 3);
 }
+
+async fn raw(s: &Server, c: &Client, method: &str, uri: &str, body: Vec<u8>) -> (u16, Vec<u8>) {
+    use tower::ServiceExt;
+    let req = axum::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("authorization", format!("Bearer {}", c.token))
+        .body(axum::body::Body::from(body))
+        .unwrap();
+    let res = s.app.clone().oneshot(req).await.unwrap();
+    let status = res.status().as_u16();
+    (status, axum::body::to_bytes(res.into_body(), 64 * 1024 * 1024).await.unwrap().to_vec())
+}
+
+#[tokio::test]
+async fn files_need_an_accepted_chat_and_membership() {
+    let s = server().await;
+    let (a, b, c) = (client(&s).await, client(&s).await, client(&s).await);
+    let upload = format!("/v1/files?to={}", b.id);
+    let data = vec![7u8; 3 * 1024 * 1024];
+    // Chưa có cuộc chat, rồi có nhưng B chưa chấp nhận.
+    assert_eq!(raw(&s, &a, "POST", &upload, data.clone()).await.0, 403);
+    let mut wa = connect(&s, &a).await;
+    start(&s, &a, &mut wa, &b).await;
+    assert_eq!(raw(&s, &a, "POST", &upload, data.clone()).await.0, 403);
+
+    befriend(&s, &a, &b).await;
+    let (status, body) = raw(&s, &a, "POST", &upload, data.clone()).await;
+    assert_eq!(status, 201);
+    let id: Value = serde_json::from_slice(&body).unwrap();
+    let uri = format!("/v1/files/{}", id["id"].as_str().unwrap());
+    assert_eq!(raw(&s, &b, "GET", &uri, vec![]).await, (200, data));
+    assert_eq!(raw(&s, &c, "GET", &uri, vec![]).await.0, 404);
+
+    let too_big = vec![0u8; 25 * 1024 * 1024 + 29];
+    assert_eq!(raw(&s, &a, "POST", &upload, too_big).await.0, 413);
+
+    // Hết hạn mức: giả lập bằng một dòng gần đầy.
+    sqlx::query("UPDATE files SET size = 1024 * 1024 * 1024 - 10 WHERE uploader_id = $1")
+        .bind(a.id.parse::<Uuid>().unwrap()).execute(&s.db).await.unwrap();
+    assert_eq!(raw(&s, &a, "POST", &upload, vec![1; 100]).await.0, 413);
+    sqlx::query("DELETE FROM files WHERE uploader_id = $1")
+        .bind(a.id.parse::<Uuid>().unwrap()).execute(&s.db).await.unwrap();
+
+    http(&s, &b, "PUT", &format!("/v1/blocks/{}", a.id), Value::Null).await;
+    assert_eq!(raw(&s, &a, "POST", &upload, vec![1; 100]).await.0, 403);
+}

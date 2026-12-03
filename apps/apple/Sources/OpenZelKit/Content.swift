@@ -5,6 +5,7 @@ enum Content: Equatable {
     case text(String)
     /// "Đã xem" tới `seq` này.
     case read(Int)
+    case file(FileRef)
     /// Loại hoặc phiên bản do app mới hơn gửi.
     case unsupported
 
@@ -13,6 +14,7 @@ enum Content: Equatable {
         let type: String
         var text: String?
         var seq: Int?
+        var file: FileRef?
     }
 
     private struct Header: Decodable {
@@ -25,6 +27,7 @@ enum Content: Equatable {
         switch self {
         case .text(let text): wire = Wire(v: 1, type: "text", text: text)
         case .read(let seq): wire = Wire(v: 1, type: "read", seq: seq)
+        case .file(let file): wire = Wire(v: 1, type: "file", file: file)
         case .unsupported: throw APIError("unsupported_content")
         }
         return try JSONEncoder().encode(wire)
@@ -42,8 +45,13 @@ enum Content: Equatable {
         switch (header.type, wire?.text, wire?.seq) {
         case ("text", let text?, _): self = .text(text)
         case ("read", _, let seq?): self = .read(seq)
+        case ("file", _, _) where wire?.file != nil: self = .file(wire!.file!)
         default: self = .unsupported
         }
+    }
+
+    var file: FileRef? {
+        if case .file(let file) = self { file } else { nil }
     }
 
     /// Chữ hiện trong khung chat.
@@ -51,6 +59,7 @@ enum Content: Equatable {
         switch self {
         case .text(let text): text
         case .read: ""
+        case .file(let file): file.name
         case .unsupported: "Tin này cần phiên bản app mới hơn để xem"
         }
     }

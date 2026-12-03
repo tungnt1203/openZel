@@ -17,6 +17,8 @@ Thử một tài khoản trên hai "thiết bị" ở cùng máy: mở cửa s�
 
 Server ở địa chỉ khác `http://127.0.0.1:8080` thì đặt biến `OPENZEL_URL`.
 
+File gửi qua chat được lưu (đã mã hoá) trong `data/files`; đổi bằng `OPENZEL_FILES_DIR`. Sao lưu server phải gồm cả thư mục này.
+
 Server chưa có TLS và chưa xác minh số điện thoại: chỉ dùng trên máy phát triển với dữ liệu thử.
 
 Thiết kế ở `docs/`.

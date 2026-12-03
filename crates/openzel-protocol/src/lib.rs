@@ -155,6 +155,11 @@ pub enum ServerFrame {
 }
 
 #[derive(Serialize, Deserialize)]
+pub struct FileUploaded {
+    pub id: Uuid,
+}
+
+#[derive(Serialize, Deserialize)]
 pub struct ErrorResponse {
     pub code: String,
 }

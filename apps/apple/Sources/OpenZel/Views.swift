@@ -1,3 +1,4 @@
+import AppKit
 import OpenZelKit
 import SwiftUI
 
@@ -157,6 +158,7 @@ struct ChatView: View {
     @State private var draft = ""
     @State private var showingNumber = false
     @State private var shown = 50
+    @State private var pickingFile = false
     @Environment(\.controlActiveState) private var windowState
 
     private var chat: Chat? { model.chats.first { $0.id == peer.id } }
@@ -199,7 +201,12 @@ struct ChatView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 12)
             }
+            if model.uploading > 0 {
+                ProgressView("Đang tải file lên…").controlSize(.small).padding(.horizontal, 12)
+            }
             HStack {
+                Button { pickingFile = true } label: { Image(systemName: "paperclip") }
+                    .help("Gửi ảnh hoặc file")
                 TextField("Nhắn tin", text: $draft)
                     .onSubmit(send)
                     .onChange(of: draft) {
@@ -210,6 +217,9 @@ struct ChatView: View {
             .padding(8)
         }
         .navigationTitle(peer.display_name)
+        .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.item]) { result in
+            if case .success(let url) = result { model.sendFile(url, to: peer) }
+        }
         // Chỉ tính là đã đọc khi cửa sổ đang được dùng.
         .onChange(of: chat?.unread, initial: true) { markRead() }
         .onChange(of: windowState) { markRead() }
@@ -270,6 +280,8 @@ struct ChatView: View {
             VStack(alignment: .trailing, spacing: 2) {
                 if line.kind == .notice {
                     Text(line.text).font(.caption).foregroundStyle(.secondary)
+                } else if let file = line.file {
+                    FileBubble(model: model, file: file)
                 } else {
                     Text(line.text)
                         .textSelection(.enabled)
@@ -322,5 +334,45 @@ struct ChatView: View {
         guard text.count <= 4000 else { model.error = "Tin dài quá 4000 ký tự"; return }
         draft = ""
         model.perform { try await model.session?.send(text, to: peer) }
+    }
+}
+
+/// Ảnh hiện luôn; file khác chỉ lưu khi người dùng bấm, không tự mở.
+struct FileBubble: View {
+    let model: AppModel
+    let file: FileRef
+    @State private var image: NSImage?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let image {
+                Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: 260, maxHeight: 260)
+            }
+            HStack {
+                Image(systemName: file.isImage ? "photo" : "doc")
+                VStack(alignment: .leading) {
+                    Text(file.name).lineLimit(1)
+                    Text(Int64(file.size), format: .byteCount(style: .file))
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                Button("Lưu…", action: save)
+            }
+        }
+        .padding(10)
+        .background(Color.gray.opacity(0.2), in: RoundedRectangle(cornerRadius: 12))
+        .task(id: file.id) {
+            guard file.isImage, let data = try? await model.session?.fileData(file) else { return }
+            image = NSImage(data: data)
+        }
+    }
+
+    private func save() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = (file.name as NSString).lastPathComponent
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        model.perform {
+            guard let data = try await model.session?.fileData(file) else { return }
+            try data.write(to: url, options: .atomic)
+        }
     }
 }

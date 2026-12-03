@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import OpenZelCore
 
@@ -456,9 +457,10 @@ public final class Session: @unchecked Sendable {
         default:
             if joined,
                case .application(let plaintext)? = try? device.process(conversationId: group, message: message.ciphertext) {
+                let content = Content(decoding: plaintext)
                 data.chats[peerId]?.lines.append(ChatLine(
                     id: message.client_msg_id, kind: own ? .mine : .theirs,
-                    text: Content(decoding: plaintext).display, seq: message.seq, date: message.date))
+                    text: content.display, seq: message.seq, date: message.date, file: content.file))
                 if !own {
                     let unread = data.chats[peerId]?.unread ?? 0
                     data.chats[peerId]?.unread = unread + 1
@@ -518,6 +520,53 @@ public final class Session: @unchecked Sendable {
         try save()
     }
 
+    // MARK: - File
+
+    /// Bản mã của file được giữ lại trên máy; khoá nằm trong database đã mã hoá.
+    private func cachePath(_ id: String) throws -> URL {
+        // `id` đến từ người gửi: chỉ nhận đúng dạng UUID để không thoát khỏi thư mục.
+        guard let uuid = UUID(uuidString: id) else { throw APIError("bad_file") }
+        let folder = store.directory.appendingPathComponent("files")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder.appendingPathComponent(uuid.uuidString.lowercased())
+    }
+
+    public func sendFile(_ contents: Data, name: String, to peer: User) async throws {
+        guard !contents.isEmpty, contents.count <= maxFileSize else { throw APIError("file_too_large") }
+        let clean = try Files.stripMetadata(contents)
+        guard clean.count <= maxFileSize else { throw APIError("file_too_large") }
+        // Có nhóm trước thì server mới có hội thoại để gắn file vào.
+        try await queue.run { [self] in
+            if data.chats[peer.id] == nil { data.chats[peer.id] = Chat(peer: peer) }
+            try await ensureGroup(peer.id)
+        }
+        // Tải lên ngoài hàng đợi để không chặn tin đến.
+        let sealed = try Files.seal(clean)
+        struct Uploaded: Decodable { let id: String }
+        let reply = try await api.raw("POST", "/v1/files?to=\(peer.id)", body: sealed.ciphertext)
+        let id = try JSONDecoder().decode(Uploaded.self, from: reply).id
+        try sealed.ciphertext.write(to: cachePath(id), options: .atomic)
+        let file = FileRef(
+            id: id, key: sealed.key, sha256: Data(SHA256.hash(data: sealed.ciphertext)),
+            name: String((name as NSString).lastPathComponent.prefix(200)), size: clean.count)
+        try await queue.run { [self] in
+            try await ensureGroup(peer.id)
+            try enqueue(.file(file), peerId: peer.id, id: newId())
+            try await flush()
+        }
+    }
+
+
+    /// Lấy nội dung file, từ máy nếu đã có, nếu không thì tải về.
+    public func fileData(_ file: FileRef) async throws -> Data {
+        let path = try cachePath(file.id)
+        if let cached = try? Data(contentsOf: path), let data = try? Files.open(cached, file) { return data }
+        let ciphertext = try await api.raw("GET", "/v1/files/\(path.lastPathComponent)")
+        let data = try Files.open(ciphertext, file)
+        try ciphertext.write(to: path, options: .atomic)
+        return data
+    }
+
     // MARK: - Gửi
 
     private func newId() -> String { UUID().uuidString.lowercased() }
@@ -532,7 +581,7 @@ public final class Session: @unchecked Sendable {
         try await queue.run { [self] in
             if data.chats[peer.id] == nil { data.chats[peer.id] = Chat(peer: peer) }
             try await ensureGroup(peer.id)
-            try enqueue(text, peerId: peer.id, id: newId())
+            try enqueue(.text(text), peerId: peer.id, id: newId())
             try await flush()
         }
     }
@@ -567,18 +616,19 @@ public final class Session: @unchecked Sendable {
     }
 
     /// Mã hoá và lưu vào máy trước khi gửi: máy gửi không giải mã lại được tin của mình.
-    private func enqueue(_ text: String, peerId: String, id: String) throws {
-        try append(text, peerId: peerId, id: id)
+    private func enqueue(_ content: Content, peerId: String, id: String) throws {
+        try append(content, peerId: peerId, id: id)
         try save()
     }
 
-    private func append(_ text: String, peerId: String, id: String) throws {
+    private func append(_ content: Content, peerId: String, id: String) throws {
         let group = groupId(peerId)
-        let ciphertext = try device.encrypt(conversationId: group, plaintext: try Content.text(text).encoded())
+        let ciphertext = try device.encrypt(conversationId: group, plaintext: try content.encoded())
         data.outbox.append(Outgoing(
             peerId: peerId, clientMsgId: id,
             epoch: try device.epoch(conversationId: group), ciphertext: ciphertext))
-        data.chats[peerId]?.lines.append(ChatLine(id: id, kind: .mine, text: text, date: Date()))
+        data.chats[peerId]?.lines.append(ChatLine(
+            id: id, kind: .mine, text: content.display, date: Date(), file: content.file))
     }
 
     private func flush() async throws {
@@ -616,13 +666,15 @@ public final class Session: @unchecked Sendable {
         guard data.chats[peerId]?.joined == true else { throw APIError("not_joined") }
         let stale = data.outbox.filter { $0.peerId == peerId }
         data.outbox.removeAll { $0.peerId == peerId }
-        let texts = stale.compactMap { item in
-            data.chats[peerId]?.lines.first { $0.kind == .mine && $0.id == item.clientMsgId }?.text
+        let contents: [Content] = stale.compactMap { item in
+            guard let line = data.chats[peerId]?.lines.first(where: { $0.kind == .mine && $0.id == item.clientMsgId })
+            else { return nil }
+            return line.file.map(Content.file) ?? .text(line.text)
         }
         let ids = Set(stale.map(\.clientMsgId))
         // Đưa xuống cuối, sau các thông báo vừa đồng bộ về.
         data.chats[peerId]?.lines.removeAll { $0.kind == .mine && ids.contains($0.id) }
-        for text in texts { try append(text, peerId: peerId, id: newId()) }
+        for content in contents { try append(content, peerId: peerId, id: newId()) }
         // Ghi một lần, để tắt app giữa chừng không mất tin nào.
         try save()
     }
