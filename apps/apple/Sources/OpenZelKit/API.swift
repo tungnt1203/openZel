@@ -1,0 +1,74 @@
+import Foundation
+
+/// Kiểu dữ liệu phải khớp `openzel-protocol` và docs/03.
+public struct User: Codable, Hashable, Identifiable {
+    public let id: String
+    public let display_name: String
+}
+
+public struct FriendList: Codable {
+    public var friends: [User] = []
+    public var incoming: [User] = []
+    public var outgoing: [User] = []
+    public init() {}
+}
+
+struct LoginResponse: Codable { let token: String; let user: User }
+struct RemoteConversation: Codable { let id: String; let peer: User; let last_seq: Int; let pending: Bool }
+struct GroupInfoResponse: Codable { let group_info: Data; let epoch: UInt64 }
+struct KeyPackageResponse: Codable { let data: Data }
+
+struct RemoteMessage: Codable {
+    let seq: Int
+    let sender_id: String
+    let client_msg_id: String
+    let kind: String
+    let ciphertext: Data
+}
+
+/// Mã lỗi do server trả, hoặc `offline`.
+public struct APIError: Error, Equatable {
+    public let code: String
+    public init(_ code: String) { self.code = code }
+}
+
+struct API {
+    let base: URL
+    var token: String?
+
+    /// `Data` được mã hoá thành base64 theo mặc định của JSONEncoder.
+    func request(_ method: String, _ path: String, body: (any Encodable)? = nil) async throws -> (Int, Data) {
+        var request = URLRequest(url: URL(string: base.absoluteString + path)!)
+        request.httpMethod = method
+        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONEncoder().encode(body)
+        }
+        let result: (Data, URLResponse)
+        do { result = try await URLSession.shared.data(for: request) } catch { throw APIError("offline") }
+        let status = (result.1 as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            let code = (try? JSONDecoder().decode([String: String].self, from: result.0))?["code"]
+            throw APIError(code ?? "http_\(status)")
+        }
+        return (status, result.0)
+    }
+
+    func get<T: Decodable>(_ path: String) async throws -> T {
+        try JSONDecoder().decode(T.self, from: try await request("GET", path).1)
+    }
+
+    func post<T: Decodable>(_ path: String, body: (any Encodable)? = nil) async throws -> T {
+        try JSONDecoder().decode(T.self, from: try await request("POST", path, body: body).1)
+    }
+
+    func webSocket() -> URLSessionWebSocketTask {
+        var parts = URLComponents(url: base, resolvingAgainstBaseURL: false)!
+        parts.scheme = parts.scheme == "https" ? "wss" : "ws"
+        parts.path = "/v1/ws"
+        var request = URLRequest(url: parts.url!)
+        request.setValue("Bearer \(token ?? "")", forHTTPHeaderField: "Authorization")
+        return URLSession.shared.webSocketTask(with: request)
+    }
+}

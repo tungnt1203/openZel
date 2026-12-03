@@ -99,6 +99,20 @@ fn parse(bytes: &[u8]) -> Result<MlsMessageIn, CoreError> {
     MlsMessageIn::tls_deserialize_exact(bytes).map_err(mls)
 }
 
+impl Device {
+    fn build_key_package(&self, last_resort: bool) -> Result<Vec<u8>, CoreError> {
+        let inner = self.inner.lock().map_err(mls)?;
+        let mut builder = KeyPackage::builder();
+        if last_resort {
+            builder = builder.mark_as_last_resort();
+        }
+        let bundle = builder
+            .build(SUITE, &inner.provider, &inner.signer, inner.credential())
+            .map_err(mls)?;
+        bundle.key_package().tls_serialize_detached().map_err(mls)
+    }
+}
+
 #[uniffi::export]
 impl Device {
     #[uniffi::constructor]
@@ -145,11 +159,16 @@ impl Device {
     }
 
     pub fn key_package(&self) -> Result<Vec<u8>, CoreError> {
-        let inner = self.inner.lock().map_err(mls)?;
-        let bundle = KeyPackage::builder()
-            .build(SUITE, &inner.provider, &inner.signer, inner.credential())
-            .map_err(mls)?;
-        bundle.key_package().tls_serialize_detached().map_err(mls)
+        self.build_key_package(false)
+    }
+
+    /// Gói dự phòng dùng lại được, server chỉ phát khi hết gói thường.
+    pub fn last_resort_key_package(&self) -> Result<Vec<u8>, CoreError> {
+        self.build_key_package(true)
+    }
+
+    pub fn public_key(&self) -> Result<Vec<u8>, CoreError> {
+        Ok(self.inner.lock().map_err(mls)?.signer.public().to_vec())
     }
 
     pub fn create_group(
@@ -284,6 +303,12 @@ impl Device {
             }
             _ => Err(CoreError::Mls("loai tin khong ho tro".into())),
         }
+    }
+
+    /// Epoch hiện tại, gửi kèm tin lên server.
+    pub fn epoch(&self, conversation_id: String) -> Result<u64, CoreError> {
+        let inner = self.inner.lock().map_err(mls)?;
+        Ok(inner.group(&conversation_id)?.epoch().as_u64())
     }
 
     /// Số thành viên (lá) trong nhóm.

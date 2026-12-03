@@ -30,6 +30,100 @@ pub struct User {
 }
 
 #[derive(Serialize, Deserialize)]
+pub struct FriendList {
+    pub friends: Vec<User>,
+    /// Lời mời người khác gửi cho mình.
+    pub incoming: Vec<User>,
+    /// Lời mời mình đã gửi.
+    pub outgoing: Vec<User>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum FriendStatus {
+    Pending,
+    Accepted,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct FriendResponse {
+    pub status: FriendStatus,
+}
+
+/// Các trường `Vec<u8>` đi trên dây là base64, nên ở đây là `String`.
+#[derive(Serialize, Deserialize)]
+pub struct DeviceRequest {
+    pub signature_public_key: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct KeyPackagesRequest {
+    pub packages: Vec<String>,
+    pub last_resort: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct KeyPackage {
+    pub data: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Conversation {
+    pub id: Uuid,
+    pub peer: User,
+    pub last_seq: i64,
+    /// `true`: nằm ở "Tin nhắn chờ" của người gọi.
+    pub pending: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct GroupInfo {
+    pub group_info: String,
+    pub epoch: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum MessageKind {
+    Welcome,
+    Commit,
+    Application,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Message {
+    pub conversation_id: Uuid,
+    pub seq: i64,
+    pub sender_id: Uuid,
+    pub client_msg_id: Uuid,
+    pub kind: MessageKind,
+    pub epoch: i64,
+    pub ciphertext: String,
+    pub created_at: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum ClientFrame {
+    Send {
+        to: Uuid,
+        client_msg_id: Uuid,
+        kind: MessageKind,
+        epoch: i64,
+        ciphertext: String,
+        group_info: Option<String>,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum ServerFrame {
+    Ack { client_msg_id: Uuid, conversation_id: Uuid, seq: i64 },
+    Message(Message),
+    Error { client_msg_id: Option<Uuid>, code: String },
+}
+
+#[derive(Serialize, Deserialize)]
 pub struct ErrorResponse {
     pub code: String,
 }

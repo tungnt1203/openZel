@@ -83,3 +83,14 @@ fn sender_cannot_decrypt_own_message() {
     let m = a.encrypt(C.into(), b"cua toi".to_vec()).unwrap();
     assert!(a.process(C.into(), m).is_err());
 }
+
+#[test]
+fn last_resort_package_works_twice() {
+    let b = Device::new("binh".into()).unwrap();
+    let package = b.last_resort_key_package().unwrap();
+    for (name, id) in [("an", "c1"), ("chi", "c2")] {
+        let other = Device::new(name.into()).unwrap();
+        let h = other.create_group(id.into(), package.clone()).unwrap();
+        b.join(h.message).unwrap();
+    }
+}

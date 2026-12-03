@@ -8,7 +8,7 @@ Trạng thái: đề xuất.
 | users | id, phone, display_name, password_hash, created_at | phone duy nhất, dạng E.164 |
 | sessions | token_hash, user_id, expires_at | chỉ lưu bản băm của token |
 | friendships | user_low, user_high, requested_by, status | khoá chính (user_low, user_high), user_low < user_high |
-| conversations | id, user_low, user_high, last_seq, group_info, low_accepted, high_accepted | cặp người dùng duy nhất |
+| conversations | id, user_low, user_high, last_seq, epoch, group_info, low_accepted, high_accepted, low_unaccepted_count, high_unaccepted_count | cặp người dùng duy nhất |
 | blocks | blocker_id, blocked_id, created_at | khoá chính (blocker_id, blocked_id) |
 | messages | conversation_id, seq, sender_id, client_msg_id, kind, epoch, ciphertext, created_at | khoá chính (conversation_id, seq); duy nhất (sender_id, client_msg_id) |
 | devices | id, user_id, signature_public_key, revoked_at | một thiết bị chưa thu hồi cho mỗi user |
@@ -19,6 +19,8 @@ Trạng thái: đề xuất.
 `seq` tăng dần theo từng hội thoại, cấp bằng cách cập nhật `last_seq` trong cùng transaction với việc lưu tin. Thứ tự dựa vào `seq`, không dựa vào đồng hồ.
 
 Từ chối lời mời thì xoá dòng friendships.
+
+Chặn thì xoá luôn kết bạn và lời mời giữa hai người. Khi một bên đang chặn, lời mời kết bạn bị từ chối với mã `not_allowed`. Bỏ chặn không khôi phục kết bạn.
 
 `low_accepted`, `high_accepted` cho biết mỗi bên đã chấp nhận cuộc chat chưa. Bên chưa chấp nhận thấy nó ở "Tin nhắn chờ". Gửi tin hoặc bấm chấp nhận thì cờ của mình bật. Kết bạn bật cả hai, huỷ kết bạn tắt cả hai.
 
@@ -60,6 +62,18 @@ Mã lỗi `cannot_send`: không được phép gửi, ví dụ bị chặn. Khô
 Mã lỗi `group_exists`: hội thoại đã có nhóm, xem 04-ma-hoa-dau-cuoi.md.
 
 Mã lỗi `stale_epoch`: client đồng bộ rồi mã hoá lại với `client_msg_id` mới.
+
+Mã lỗi khác: `no_group` (chưa có welcome), `pending_limit` (đã gửi 5 tin chưa được chấp nhận), `too_many_requests`, `unauthorized`, `invalid`, `internal`.
+
+## Quy ước cho client
+- Mã nhóm MLS là `<id nhỏ>:<id lớn>` của hai người, dạng chữ thường
+- `epoch`: với `welcome` và `application` là epoch hiện tại của nhóm sau khi tạo tin; với `commit` là epoch mà commit dựa trên (trước khi áp dụng). Server tăng epoch sau mỗi commit
+- Server không đọc nội dung MLS nên tin vào `epoch` client khai
+- Tin đẩy qua WebSocket có thể đến lệch thứ tự. Thấy hổng `seq` thì tải lại bằng `after` và xử lý theo thứ tự
+- Bỏ qua tin do chính mình gửi khi đồng bộ
+- Lõi mã hoá áp dụng commit ngay khi tạo. Server từ chối commit thì phải khôi phục trạng thái đã lưu trước đó
+- `PUT /devices/current` phải gọi sau mỗi lần đăng nhập. Khoá khác khoá đang dùng nghĩa là máy mới: trả `201`, và app phải tạo khoá mới rồi vào lại các hội thoại. Cùng khoá thì trả `204`
+- Lỗi `not_ready` khi lấy KeyPackage: người nhận chưa sẵn sàng. `no_device`: phiên chưa đăng ký thiết bị
 
 ## Đồng bộ lại
 Mở WebSocket trước và giữ tạm tin đến, sau đó gọi GET /conversations, tải phần thiếu bằng `after`, rồi gộp và loại trùng theo (conversation_id, seq).

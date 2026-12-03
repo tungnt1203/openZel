@@ -1,0 +1,415 @@
+import Foundation
+import OpenZelCore
+
+/// Chạy lần lượt các việc đụng tới trạng thái MLS. Actor thôi chưa đủ,
+/// vì việc khác có thể chen vào ở mỗi `await`.
+actor SerialQueue {
+    private var last: Task<Void, Never>?
+
+    func run<T: Sendable>(_ work: @escaping @Sendable () async throws -> T) async throws -> T {
+        let previous = last
+        let task = Task { () async throws -> T in
+            await previous?.value
+            return try await work()
+        }
+        last = Task { _ = try? await task.value }
+        return try await task.value
+    }
+}
+
+/// Nối câu trả lời trên WebSocket với lời gửi đang chờ.
+actor Pending {
+    private var waiting: [String: CheckedContinuation<Reply, Error>] = [:]
+
+    struct Reply: Sendable { let conversationId: String; let seq: Int }
+
+    func wait(_ id: String, send: @escaping @Sendable () async throws -> Void) async throws -> Reply {
+        try await withCheckedThrowingContinuation { continuation in
+            waiting[id] = continuation
+            Task {
+                do { try await send() } catch { self.resolve(id, .failure(APIError("offline"))) }
+            }
+            Task {
+                try? await Task.sleep(for: .seconds(10))
+                self.resolve(id, .failure(APIError("offline")))
+            }
+        }
+    }
+
+    func resolve(_ id: String, _ result: Result<Reply, Error>) {
+        waiting.removeValue(forKey: id)?.resume(with: result)
+    }
+
+    func failAll() {
+        for continuation in waiting.values { continuation.resume(throwing: APIError("offline")) }
+        waiting = [:]
+    }
+}
+
+private struct Frame: Encodable {
+    let type = "send"
+    let to: String
+    let client_msg_id: String
+    let kind: String
+    let epoch: UInt64
+    let ciphertext: Data
+    var group_info: Data?
+}
+
+private struct ServerFrame: Decodable {
+    let type: String
+    let client_msg_id: String?
+    let conversation_id: String?
+    let seq: Int?
+    let code: String?
+}
+
+/// Một tài khoản đang đăng nhập.
+public final class Session: @unchecked Sendable {
+    public let me: User
+    private var api: API
+    private let store: Store
+    // `device` và `data` chỉ được đụng tới bên trong `queue`.
+    private var device: Device
+    private var data: Snapshot
+    private let queue = SerialQueue()
+    private let pending = Pending()
+    private var socket: URLSessionWebSocketTask?
+    private var listener: Task<Void, Never>?
+
+    /// Gọi mỗi khi danh sách chat thay đổi.
+    public var onChange: (@Sendable ([Chat]) -> Void)?
+
+    private init(me: User, api: API, store: Store, device: Device, data: Snapshot) {
+        self.me = me
+        self.api = api
+        self.store = store
+        self.device = device
+        self.data = data
+    }
+
+    public static func register(server: URL, phone: String, password: String, name: String) async throws {
+        _ = try await API(base: server).request(
+            "POST", "/v1/register", body: ["phone": phone, "password": password, "display_name": name])
+    }
+
+    public static func login(
+        server: URL, phone: String, password: String, directory: URL, keys: KeyProvider = KeychainKeys()
+    ) async throws -> Session {
+        var api = API(base: server)
+        let login: LoginResponse = try await api.post("/v1/login", body: ["phone": phone, "password": password])
+        api.token = login.token
+        let me = login.user
+        let store = try Store(directory: directory, userId: me.id, keys: keys)
+
+        var data = try store.load() ?? Snapshot()
+        var device = data.device.isEmpty
+            ? try Device(userId: me.id) : try Device.restore(state: data.device)
+        var status = try await api.request(
+            "PUT", "/v1/devices/current", body: ["signature_public_key": try device.publicKey()]).0
+        let isNew = status == 201
+        if isNew && !data.device.isEmpty {
+            // Máy khác đã thay máy này: bỏ khoá cũ, giữ lịch sử đã đọc.
+            device = try Device(userId: me.id)
+            status = try await api.request(
+                "PUT", "/v1/devices/current", body: ["signature_public_key": try device.publicKey()]).0
+        }
+        if isNew {
+            for id in data.chats.keys { data.chats[id]?.joined = false }
+            data.outbox = []
+        }
+        let session = Session(me: me, api: api, store: store, device: device, data: data)
+        try session.save()
+        if isNew {
+            // Phải tải khoá trước khi người khác lấy được.
+            let packages = try (0..<20).map { _ in try device.keyPackage() }
+            struct Upload: Encodable { let packages: [Data]; let last_resort: Data }
+            let upload = Upload(packages: packages, last_resort: try device.lastResortKeyPackage())
+            try session.save()
+            _ = try await api.request("POST", "/v1/key-packages", body: upload)
+        }
+        return session
+    }
+
+    public func logout() async {
+        listener?.cancel()
+        socket?.cancel()
+        await pending.failAll()
+        _ = try? await api.request("POST", "/v1/logout")
+    }
+
+    // MARK: - Bạn bè, chặn
+
+    public func find(phone: String) async throws -> User {
+        let query = phone.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        return try await api.get("/v1/users?phone=\(query)")
+    }
+
+    public func friends() async throws -> FriendList { try await api.get("/v1/friends") }
+    public func addFriend(_ id: String) async throws { _ = try await api.request("POST", "/v1/friends/\(id)") }
+
+    public func removeFriend(_ id: String) async throws {
+        _ = try await api.request("DELETE", "/v1/friends/\(id)")
+    }
+
+    public func block(_ id: String) async throws { _ = try await api.request("PUT", "/v1/blocks/\(id)") }
+    public func unblock(_ id: String) async throws { _ = try await api.request("DELETE", "/v1/blocks/\(id)") }
+    public func blocked() async throws -> [User] { try await api.get("/v1/blocks") }
+
+    public func accept(_ peerId: String) async throws {
+        try await queue.run { [self] in
+            guard let id = data.chats[peerId]?.conversationId else { return }
+            _ = try await api.request("POST", "/v1/conversations/\(id)/accept")
+            data.chats[peerId]?.pending = false
+            try save()
+        }
+    }
+
+    // MARK: - Kết nối và đồng bộ
+
+    /// Mở WebSocket trước, rồi đồng bộ, rồi gửi lại tin còn trong hàng đợi.
+    public func connect() async throws {
+        listener?.cancel()
+        socket?.cancel()
+        let socket = api.webSocket()
+        self.socket = socket
+        socket.resume()
+        listener = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let message = try? await socket.receive() else { break }
+                guard case .string(let text) = message else { continue }
+                await self?.handle(text)
+            }
+            await self?.pending.failAll()
+        }
+        try await sync()
+        try await queue.run { [self] in try await flush() }
+    }
+
+    public var isConnected: Bool { socket?.state == .running && socket?.closeCode == .invalid }
+
+    private func handle(_ text: String) async {
+        guard let frame = try? JSONDecoder().decode(ServerFrame.self, from: Data(text.utf8)) else { return }
+        switch frame.type {
+        case "ack":
+            if let id = frame.client_msg_id, let conversation = frame.conversation_id, let seq = frame.seq {
+                await pending.resolve(id, .success(.init(conversationId: conversation, seq: seq)))
+            }
+        case "error":
+            if let id = frame.client_msg_id {
+                await pending.resolve(id, .failure(APIError(frame.code ?? "internal")))
+            }
+        default:
+            // Tin đẩy chỉ là tín hiệu: tải theo `seq` để luôn đúng thứ tự.
+            // Chạy riêng để vòng đọc không bị chặn khi đang chờ ack.
+            Task { try? await self.sync() }
+        }
+    }
+
+    public func sync() async throws {
+        try await queue.run { [self] in try await syncLocked() }
+    }
+
+    public func chats() async -> [Chat] {
+        (try? await queue.run { [self] in sorted() }) ?? []
+    }
+
+    private func sorted() -> [Chat] {
+        data.chats.values.sorted { ($0.peer.display_name, $0.id) < ($1.peer.display_name, $1.id) }
+    }
+
+    private func save() throws {
+        data.device = try device.exportState()
+        try store.save(data)
+        onChange?(sorted())
+    }
+
+    private func groupId(_ peerId: String) -> String {
+        me.id < peerId ? "\(me.id):\(peerId)" : "\(peerId):\(me.id)"
+    }
+
+    private func syncLocked() async throws {
+        let remote: [RemoteConversation] = try await api.get("/v1/conversations")
+        for conversation in remote {
+            let peerId = conversation.peer.id
+            var chat = data.chats[peerId] ?? Chat(peer: conversation.peer)
+            chat.peer = conversation.peer
+            chat.conversationId = conversation.id
+            chat.pending = conversation.pending
+            data.chats[peerId] = chat
+            // Một hội thoại lỗi không được chặn các hội thoại khác.
+            do { try await pull(conversation) } catch { print("sync \(conversation.id): \(error)") }
+        }
+        try save()
+    }
+
+    private func notice(_ peerId: String, _ text: String, seq: Int) {
+        // Nhiều tin liền nhau cùng một thông báo thì chỉ hiện một dòng.
+        if let last = data.chats[peerId]?.lines.last, last.kind == .notice, last.text == text { return }
+        data.chats[peerId]?.lines.append(ChatLine(id: UUID().uuidString, kind: .notice, text: text, seq: seq))
+    }
+
+    private func pull(_ conversation: RemoteConversation) async throws {
+        let peerId = conversation.peer.id
+        while true {
+            let after = data.chats[peerId]!.lastSeq
+            let page: [RemoteMessage] = try await api.get(
+                "/v1/conversations/\(conversation.id)/messages?after=\(after)&limit=100")
+            for message in page {
+                apply(message, peerId: peerId)
+                data.chats[peerId]?.lastSeq = message.seq
+                // Khoá giải mã chỉ dùng một lần: lưu tin cùng trạng thái MLS ngay.
+                try save()
+            }
+            if page.count < 100 { break }
+        }
+        if data.chats[peerId]?.joined == false {
+            try await rejoin(peerId, conversation.id)
+        }
+    }
+
+    private func apply(_ message: RemoteMessage, peerId: String) {
+        guard message.sender_id != me.id else { return }
+        let group = groupId(peerId)
+        let joined = data.chats[peerId]?.joined == true
+        switch message.kind {
+        case "welcome":
+            try? device.discardGroup(conversationId: group)
+            // Welcome cũ gửi cho máy trước sẽ lỗi, sau đó `rejoin` lo.
+            if (try? device.join(welcome: message.ciphertext)) != nil { data.chats[peerId]?.joined = true }
+        case "commit":
+            if joined, (try? device.process(conversationId: group, message: message.ciphertext)) != nil {
+                notice(peerId, "Khoá bảo mật của cuộc trò chuyện đã thay đổi", seq: message.seq)
+            }
+        default:
+            if joined,
+               case .application(let plaintext)? = try? device.process(conversationId: group, message: message.ciphertext) {
+                data.chats[peerId]?.lines.append(ChatLine(
+                    id: message.client_msg_id, kind: .theirs,
+                    text: String(decoding: plaintext, as: UTF8.self), seq: message.seq))
+            } else {
+                notice(peerId, "Có tin không đọc được trên thiết bị này", seq: message.seq)
+            }
+        }
+    }
+
+    /// Máy mới vào lại hội thoại: thêm mình bằng external commit, rồi xoá máy cũ.
+    private func rejoin(_ peerId: String, _ conversationId: String) async throws {
+        let group = groupId(peerId)
+        let info: GroupInfoResponse = try await api.get("/v1/conversations/\(conversationId)/group-info")
+        let before = try device.exportState()
+        do {
+            try? device.discardGroup(conversationId: group)
+            let join = try device.joinExternal(groupInfo: info.group_info)
+            _ = try await transmit(Frame(
+                to: peerId, client_msg_id: newId(), kind: "commit", epoch: info.epoch,
+                ciphertext: join.message, group_info: join.groupInfo))
+        } catch {
+            device = try Device.restore(state: before)
+            throw error
+        }
+        data.chats[peerId]?.joined = true
+        try save()
+
+        let joined = try device.exportState()
+        do {
+            let epoch = try device.epoch(conversationId: group)
+            if let remove = try device.removeOldDevices(conversationId: group) {
+                _ = try await transmit(Frame(
+                    to: peerId, client_msg_id: newId(), kind: "commit", epoch: epoch,
+                    ciphertext: remove.message, group_info: remove.groupInfo))
+            }
+        } catch {
+            device = try Device.restore(state: joined)
+            throw error
+        }
+        try save()
+    }
+
+    // MARK: - Gửi
+
+    private func newId() -> String { UUID().uuidString.lowercased() }
+
+    private func transmit(_ frame: Frame) async throws -> Pending.Reply {
+        guard let socket else { throw APIError("offline") }
+        let text = String(decoding: try JSONEncoder().encode(frame), as: UTF8.self)
+        return try await pending.wait(frame.client_msg_id) { try await socket.send(.string(text)) }
+    }
+
+    public func send(_ text: String, to peer: User) async throws {
+        try await queue.run { [self] in
+            if data.chats[peer.id] == nil { data.chats[peer.id] = Chat(peer: peer) }
+            try await ensureGroup(peer.id)
+            try enqueue(text, peerId: peer.id, id: newId())
+            try await flush()
+        }
+    }
+
+    private func ensureGroup(_ peerId: String) async throws {
+        if data.chats[peerId]?.joined == true { return }
+        try await syncLocked()
+        if data.chats[peerId]?.joined == true { return }
+        // Đã có hội thoại mà chưa vào được thì không tạo nhóm thứ hai.
+        if data.chats[peerId]?.conversationId != nil { throw APIError("not_joined") }
+
+        let package: KeyPackageResponse = try await api.post("/v1/users/\(peerId)/key-packages/claim")
+        let group = groupId(peerId)
+        let before = try device.exportState()
+        do {
+            try? device.discardGroup(conversationId: group)
+            let hello = try device.createGroup(conversationId: group, peerKeyPackage: package.data)
+            let reply = try await transmit(Frame(
+                to: peerId, client_msg_id: newId(), kind: "welcome",
+                epoch: try device.epoch(conversationId: group),
+                ciphertext: hello.message, group_info: hello.groupInfo))
+            data.chats[peerId]?.conversationId = reply.conversationId
+            data.chats[peerId]?.joined = true
+            try save()
+        } catch {
+            device = try Device.restore(state: before)
+            guard (error as? APIError)?.code == "group_exists" else { throw error }
+            // Người kia tạo nhóm trước: đồng bộ để dùng nhóm đó.
+            try await syncLocked()
+            if data.chats[peerId]?.joined != true { throw APIError("not_joined") }
+        }
+    }
+
+    /// Mã hoá và lưu vào máy trước khi gửi: máy gửi không giải mã lại được tin của mình.
+    private func enqueue(_ text: String, peerId: String, id: String) throws {
+        let group = groupId(peerId)
+        let ciphertext = try device.encrypt(conversationId: group, plaintext: Data(text.utf8))
+        data.outbox.append(Outgoing(
+            peerId: peerId, clientMsgId: id,
+            epoch: try device.epoch(conversationId: group), ciphertext: ciphertext))
+        data.chats[peerId]?.lines.append(ChatLine(id: id, kind: .mine, text: text))
+        try save()
+    }
+
+    private func flush() async throws {
+        var retries = 0
+        while let item = data.outbox.first {
+            let line = data.chats[item.peerId]?.lines.firstIndex { $0.id == item.clientMsgId }
+            do {
+                let reply = try await transmit(Frame(
+                    to: item.peerId, client_msg_id: item.clientMsgId, kind: "application",
+                    epoch: item.epoch, ciphertext: item.ciphertext))
+                if let line { data.chats[item.peerId]?.lines[line].seq = reply.seq }
+                data.outbox.removeFirst()
+            } catch let error as APIError {
+                // Mất mạng hoặc quá nhanh: giữ nguyên bản mã, gửi lại sau.
+                if error.code == "offline" || error.code == "too_many_requests" { throw error }
+                data.outbox.removeFirst()
+                if error.code == "stale_epoch", retries < 3, let line,
+                   let text = data.chats[item.peerId]?.lines[line].text {
+                    retries += 1
+                    data.chats[item.peerId]?.lines.remove(at: line)
+                    try await syncLocked()
+                    try enqueue(text, peerId: item.peerId, id: newId())
+                    continue
+                }
+                if let line { data.chats[item.peerId]?.lines[line].failed = error.code }
+            }
+            try save()
+        }
+    }
+}

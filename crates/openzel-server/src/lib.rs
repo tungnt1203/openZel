@@ -1,5 +1,9 @@
+mod chat;
+mod devices;
+mod hub;
 mod limit;
 mod phone;
+mod social;
 
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
@@ -11,7 +15,7 @@ use axum::{
     extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Query, State},
     http::{header::AUTHORIZATION, request::Parts, Extensions, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
     Json, Router,
 };
 use openzel_protocol::{ErrorResponse, LoginRequest, LoginResponse, RegisterRequest, User};
@@ -28,6 +32,10 @@ struct App {
     login_failures: Arc<Limiter>,
     registrations: Arc<Limiter>,
     searches: Arc<Limiter>,
+    claims: Arc<Limiter>,
+    sends: Arc<Limiter>,
+    new_strangers: Arc<Limiter>,
+    hub: Arc<hub::Hub>,
     /// Dùng khi số không tồn tại, để thời gian trả lời không lộ điều đó.
     dummy_hash: Arc<str>,
 }
@@ -42,6 +50,10 @@ pub fn router(db: PgPool) -> Router {
         login_failures: Arc::new(Limiter::new(5, Duration::from_secs(15 * 60))),
         registrations: Arc::new(Limiter::new(10, Duration::from_secs(60 * 60))),
         searches: Arc::new(Limiter::new(30, Duration::from_secs(60 * 60))),
+        claims: Arc::new(Limiter::new(30, Duration::from_secs(60 * 60))),
+        sends: Arc::new(Limiter::new(60, Duration::from_secs(60))),
+        new_strangers: Arc::new(Limiter::new(20, Duration::from_secs(24 * 60 * 60))),
+        hub: Arc::default(),
         dummy_hash: hash_blocking("khong-phai-mat-khau-that").expect("argon2").into(),
     };
     Router::new()
@@ -49,7 +61,22 @@ pub fn router(db: PgPool) -> Router {
         .route("/v1/login", post(login))
         .route("/v1/logout", post(logout))
         .route("/v1/users", get(find_user))
+        .route("/v1/friends", get(social::list_friends))
+        .route("/v1/friends/{user_id}", post(social::add_friend).delete(social::remove_friend))
+        .route("/v1/blocks", get(social::list_blocks))
+        .route("/v1/blocks/{user_id}", put(social::block).delete(social::unblock))
         .layer(DefaultBodyLimit::max(8 * 1024))
+        .route("/v1/devices/current", put(devices::register))
+        .route(
+            "/v1/key-packages",
+            post(devices::upload).layer(DefaultBodyLimit::max(256 * 1024)),
+        )
+        .route("/v1/users/{user_id}/key-packages/claim", post(devices::claim))
+        .route("/v1/conversations", get(chat::list))
+        .route("/v1/conversations/{id}/accept", post(chat::accept))
+        .route("/v1/conversations/{id}/group-info", get(chat::group_info))
+        .route("/v1/conversations/{id}/messages", get(chat::history))
+        .route("/v1/ws", get(chat::websocket))
         .with_state(app)
 }
 
@@ -192,6 +219,8 @@ fn token_hash(token: &str) -> Vec<u8> {
 struct Session {
     user_id: Uuid,
     token_hash: Vec<u8>,
+    /// `None` cho tới khi phiên đăng ký thiết bị.
+    device_id: Option<Uuid>,
 }
 
 impl FromRequestParts<App> for Session {
@@ -205,22 +234,24 @@ impl FromRequestParts<App> for Session {
             .and_then(|v| v.strip_prefix("Bearer "))
             .ok_or(UNAUTHORIZED)?;
         let token_hash = token_hash(token);
-        let user_id: Option<Uuid> = sqlx::query_scalar(
+        let found: Option<(Uuid, Option<Uuid>)> = sqlx::query_as(
             "UPDATE sessions SET expires_at = now() + interval '30 days'
-             WHERE token_hash = $1 AND expires_at > now() RETURNING user_id",
+             WHERE token_hash = $1 AND expires_at > now() RETURNING user_id, device_id",
         )
         .bind(&token_hash)
         .fetch_optional(&app.db)
         .await?;
-        Ok(Session { user_id: user_id.ok_or(UNAUTHORIZED)?, token_hash })
+        let (user_id, device_id) = found.ok_or(UNAUTHORIZED)?;
+        Ok(Session { user_id, token_hash, device_id })
     }
 }
 
 async fn logout(State(app): State<App>, session: Session) -> Result<StatusCode, ApiError> {
     sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
-        .bind(session.token_hash)
+        .bind(&session.token_hash)
         .execute(&app.db)
         .await?;
+    app.hub.disconnect_session(session.user_id, &session.token_hash);
     Ok(StatusCode::NO_CONTENT)
 }
 

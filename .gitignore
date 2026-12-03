@@ -1,2 +1,5 @@
 target/
 .DS_Store
+apps/apple/.build/
+apps/apple/Generated/
+apps/apple/Sources/OpenZelCore/openzel_core.swift
