@@ -120,7 +120,13 @@ struct MainView: View {
                 "person.crop.rectangle.stack.fill", "Danh bạ", selected: tab == .contacts,
                 badge: model.friends.incoming.count
             ) { tab = .contacts }
-            railButton("photo.stack.fill", "Nhật ký", selected: tab == .diary) { tab = .diary }
+            railButton(
+                "photo.stack.fill", "Nhật ký", selected: tab == .diary,
+                badge: model.activity.filter(\.unread).count
+            ) {
+                model.diaryAuthor = nil
+                tab = .diary
+            }
             Spacer()
             railButton("gearshape.fill", "Thiết bị và quyền riêng tư") { showingDevices = true }
             railButton("rectangle.portrait.and.arrow.right", "Đăng xuất") { model.logout() }

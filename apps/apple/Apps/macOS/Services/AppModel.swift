@@ -7,6 +7,11 @@ import OpenZelKit
 final class AppModel {
     enum Tab { case messages, contacts, diary }
     var tab = Tab.messages
+    /// Đang xem Nhật ký của riêng người này.
+    var diaryAuthor: User?
+    var activity: [Activity] = []
+    /// Mốc của mục mới nhất đã báo; `nil` là chưa tải lần nào.
+    private var notifiedActivity: String?
     var session: Session?
     var chats: [Chat] = []
     var friends = FriendList()
@@ -155,6 +160,7 @@ final class AppModel {
             session.sendsReadReceipts = sendsReadReceipts
             notifications.onOpen = { [weak self] id in
                 guard let self else { return }
+                if id == "diary" { return self.tab = .diary }
                 self.selected = self.chats.first { $0.id == id }?.peer ?? self.selected
             }
             notifications.start()
@@ -377,6 +383,30 @@ final class AppModel {
         blocked = try await session.blocked()
         devices = try await session.devices()
         try await loadProfiles()
+        try await loadActivity()
+    }
+
+    private func loadActivity() async throws {
+        guard let session else { return }
+        let latest = try await session.activity()
+        guard self.session === session else { return }
+        // Chỉ báo mục đến sau lần tải trước, không báo lại tồn đọng lúc mới mở app.
+        if let since = notifiedActivity,
+           let new = latest.first(where: { $0.unread && $0.created_at > since }), !NSApp.isActive {
+            notifications.show(
+                chatId: "diary", title: new.user_name,
+                body: new.comment == nil ? "Đã thích bài của bạn" : "Đã bình luận bài của bạn")
+        }
+        notifiedActivity = latest.first?.created_at ?? notifiedActivity ?? ""
+        activity = latest
+    }
+
+    func markActivitySeen() {
+        guard let newest = activity.first, activity.contains(where: \.unread) else { return }
+        perform { [self] in
+            try await session?.markActivitySeen(until: newest.created_at)
+            try await loadActivity()
+        }
     }
 
     private func signedOut() {
@@ -393,6 +423,9 @@ final class AppModel {
         typing = [:]
         reminded = []
         tab = .messages
+        diaryAuthor = nil
+        activity = []
+        notifiedActivity = nil
         notice = nil
         selected = nil
         updateBadge()

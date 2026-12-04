@@ -2,7 +2,7 @@ import AppKit
 import OpenZelKit
 import SwiftUI
 
-/// Nhật ký của mình và bạn bè, kèm hàng khoảnh khắc 24 giờ.
+/// Nhật ký của mình và bạn bè kèm khoảnh khắc 24 giờ, hoặc của riêng một người.
 struct DiaryView: View {
     let model: AppModel
     @State private var posts: [Post] = []
@@ -10,6 +10,9 @@ struct DiaryView: View {
     @State private var more = false
     @State private var composing: Composing?
     @State private var viewing: Post?
+    @State private var showingActivity = false
+
+    private var author: User? { model.diaryAuthor }
 
     struct Composing: Identifiable {
         let moment: Bool
@@ -19,10 +22,14 @@ struct DiaryView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Nhật ký").font(.title2.bold())
+                if author != nil {
+                    IconButton(icon: "chevron.left", title: "Về Nhật ký chung") { model.diaryAuthor = nil }
+                }
+                Text(author.map { "Nhật ký của \($0.display_name)" } ?? "Nhật ký").font(.title2.bold()).lineLimit(1)
                 Label("Không mã hoá đầu cuối: máy chủ đọc được", systemImage: "lock.open")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
+                activityButton
                 IconButton(icon: "arrow.clockwise", title: "Tải lại") { reload() }
                 Button("Đăng bài") { composing = Composing(moment: false) }.buttonStyle(.borderedProminent)
             }
@@ -31,7 +38,7 @@ struct DiaryView: View {
             if let error = model.error { Text(error).font(.caption).foregroundStyle(.red).padding(6) }
             ScrollView {
                 LazyVStack(spacing: 14) {
-                    momentStrip
+                    if author == nil { momentStrip }
                     ForEach(posts) { post in
                         PostCard(model: model, post: post) { reload() }
                     }
@@ -45,9 +52,13 @@ struct DiaryView: View {
             .background(Theme.canvas)
         }
         .background(Theme.panel)
-        .task { reload() }
+        .task(id: author?.id) {
+            posts = []
+            more = false
+            reload()
+        }
         .sheet(item: $composing) { NewPostSheet(model: model, moment: $0.moment) { reload() } }
-        .sheet(item: $viewing) { MomentSheet(model: model, post: $0) { reload() } }
+        .sheet(item: $viewing) { PostSheet(model: model, post: $0) { reload() } }
     }
 
     private var momentStrip: some View {
@@ -81,22 +92,78 @@ struct DiaryView: View {
         .contentShape(Rectangle())
     }
 
+    private var activityButton: some View {
+        let unread = model.activity.filter(\.unread).count
+        return IconButton(icon: unread > 0 ? "bell.badge.fill" : "bell", title: "Thông báo (\(unread) mới)") {
+            showingActivity = true
+        }
+        .popover(isPresented: $showingActivity) {
+            ActivityList(model: model) { item in
+                showingActivity = false
+                model.perform { viewing = try await model.session?.post(item.post_id) }
+            }
+            .onDisappear { model.markActivitySeen() }
+        }
+    }
+
     private func reload() {
         model.perform {
             guard let session = model.session else { return }
-            moments = try await session.posts(moment: true)
-            posts = try await session.posts()
-            more = posts.count == 20
+            let id = author?.id
+            let stories = try await session.posts(moment: true)
+            let page = try await session.posts(author: id)
+            // Đã chuyển sang xem người khác trong lúc chờ.
+            guard id == author?.id else { return }
+            moments = stories
+            posts = page
+            more = page.count == 20
         }
     }
 
     private func older() {
         model.perform {
             guard let session = model.session, let last = posts.last else { return }
-            let next = try await session.posts(before: last.seq)
+            let id = author?.id
+            let next = try await session.posts(author: id, before: last.seq)
+            guard id == author?.id, posts.last?.id == last.id else { return }
             posts += next
             more = next.count == 20
         }
+    }
+}
+
+struct ActivityList: View {
+    let model: AppModel
+    let open: (Activity) -> Void
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if model.activity.isEmpty {
+                    Text("Chưa có ai thích hay bình luận").foregroundStyle(.secondary).padding(20)
+                }
+                ForEach(model.activity, id: \.self) { item in
+                    Button { open(item) } label: {
+                        HStack(alignment: .top, spacing: 10) {
+                            Avatar(user: User(id: item.user_id, display_name: item.user_name), size: 32)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(Text(item.user_name).bold()) \(item.comment.map { "bình luận: \($0)" } ?? "thích bài của bạn")")
+                                    .lineLimit(2)
+                                if !item.post_text.isEmpty {
+                                    Text(item.post_text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                            }
+                            Spacer()
+                        }
+                        .padding(10)
+                        .background(item.unread ? Theme.selected : .clear)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .frame(width: 320, height: 360)
     }
 }
 
@@ -121,10 +188,19 @@ struct PostImage: View {
 
 struct PostCard: View {
     let model: AppModel
-    @State var post: Post
     let changed: () -> Void
+    /// Bản mới nhất từ danh sách; `post` là bản đang hiện, đổi ngay khi thích hay bình luận.
+    private let source: Post
+    @State private var post: Post
     @State private var comments: [Comment]?
     @State private var draft = ""
+
+    init(model: AppModel, post: Post, changed: @escaping () -> Void) {
+        self.model = model
+        self.changed = changed
+        source = post
+        _post = State(initialValue: post)
+    }
 
     private var mine: Bool { post.author_id == model.session?.me.id }
 
@@ -133,7 +209,10 @@ struct PostCard: View {
             HStack {
                 Avatar(user: User(id: post.author_id, display_name: post.author_name), size: 38)
                 VStack(alignment: .leading) {
-                    Text(post.author_name).bold()
+                    Button(post.author_name) {
+                        model.diaryAuthor = User(id: post.author_id, display_name: post.author_name)
+                    }
+                    .buttonStyle(.plain).fontWeight(.bold).help("Xem Nhật ký của người này")
                     if let date = post.date {
                         Text("\(Timeline.dayLabel(date)) \(Timeline.time(date))").font(.caption).foregroundStyle(.secondary)
                     }
@@ -185,6 +264,7 @@ struct PostCard: View {
         }
         .padding(14)
         .background(Theme.panel, in: RoundedRectangle(cornerRadius: 10))
+        .onChange(of: source) { post = source }
     }
 
     private func toggleLike() {
@@ -278,7 +358,8 @@ struct NewPostSheet: View {
     }
 }
 
-struct MomentSheet: View {
+/// Một khoảnh khắc, hoặc bài mở từ thông báo.
+struct PostSheet: View {
     let model: AppModel
     let post: Post
     let changed: () -> Void
@@ -286,14 +367,18 @@ struct MomentSheet: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            PostCard(model: model, post: post) {
-                changed()
-                dismiss()
+            ScrollView {
+                PostCard(model: model, post: post) {
+                    changed()
+                    dismiss()
+                }
             }
             Button("Đóng") { dismiss() }.keyboardShortcut(.cancelAction)
         }
         .padding(12)
-        .frame(width: 440)
-        .frame(maxHeight: 640)
+        .frame(width: 440, height: 520)
+        .background(Theme.canvas)
+        // Bấm tên người đăng thì đóng để xem Nhật ký của họ.
+        .onChange(of: model.diaryAuthor?.id) { dismiss() }
     }
 }

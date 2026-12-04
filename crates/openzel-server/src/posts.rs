@@ -8,7 +8,7 @@ use axum::{
     Json,
 };
 use base64::{prelude::BASE64_STANDARD, Engine};
-use openzel_protocol::{Comment, NewComment, NewPost, Post, PostCreated};
+use openzel_protocol::{Activity, ActivitySeen, Comment, NewComment, NewPost, Post, PostCreated};
 use serde::Deserialize;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -119,11 +119,15 @@ pub(crate) struct Feed {
 
 type PostRow = (Uuid, i64, Uuid, String, String, i64, String, i64, bool, i64);
 
-pub(crate) async fn list(
-    State(app): State<App>,
-    session: Session,
-    Query(feed): Query<Feed>,
-) -> Result<Json<Vec<Post>>, ApiError> {
+/// Các bài người `me` được xem, mới trước. Tham số `None` thì không lọc theo nó.
+async fn query(
+    db: &PgPool,
+    me: Uuid,
+    moment: Option<bool>,
+    author: Option<Uuid>,
+    before: Option<i64>,
+    id: Option<Uuid>,
+) -> Result<Vec<Post>, sqlx::Error> {
     let rows: Vec<PostRow> = sqlx::query_as(concat!(
         r#"SELECT p.id, p.seq, p.author_id, u.display_name, p.body,
                   (SELECT count(*) FROM post_images i WHERE i.post_id = p.id),
@@ -133,20 +137,22 @@ pub(crate) async fn list(
                   (SELECT count(*) FROM post_comments c WHERE c.post_id = p.id AND "#,
         unblocked_comment!(),
         ") FROM posts p JOIN users u ON u.id = p.author_id
-           WHERE (p.expires_at IS NOT NULL) = $2
+           WHERE ($2::bool IS NULL OR (p.expires_at IS NOT NULL) = $2)
              AND ($3::uuid IS NULL OR p.author_id = $3) AND ($4::bigint IS NULL OR p.seq < $4)
+             AND ($5::uuid IS NULL OR p.id = $5)
              AND ",
         visible!(),
         " ORDER BY p.seq DESC LIMIT 20"
     ))
-    .bind(session.user_id)
-    .bind(feed.moment)
-    .bind(feed.author)
-    .bind(feed.before)
-    .fetch_all(&app.db)
+    .bind(me)
+    .bind(moment)
+    .bind(author)
+    .bind(before)
+    .bind(id)
+    .fetch_all(db)
     .await?;
-    Ok(Json(
-        rows.into_iter()
+    Ok(rows
+        .into_iter()
             .map(|(id, seq, author_id, author_name, text, image_count, created_at, likes, liked, comments)| Post {
                 id,
                 seq,
@@ -159,8 +165,86 @@ pub(crate) async fn list(
                 liked,
                 comments,
             })
+            .collect())
+}
+
+pub(crate) async fn list(
+    State(app): State<App>,
+    session: Session,
+    Query(feed): Query<Feed>,
+) -> Result<Json<Vec<Post>>, ApiError> {
+    Ok(Json(query(&app.db, session.user_id, Some(feed.moment), feed.author, feed.before, None).await?))
+}
+
+pub(crate) async fn one(
+    State(app): State<App>,
+    session: Session,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Post>, ApiError> {
+    let mut posts = query(&app.db, session.user_id, None, None, None, Some(id)).await?;
+    Ok(Json(posts.pop().ok_or(NOT_FOUND)?))
+}
+
+type ActivityRow = (Uuid, Uuid, String, Option<String>, String, String, bool);
+
+/// 30 lượt thích và bình luận mới nhất vào bài còn hiện của mình.
+pub(crate) async fn activity(
+    State(app): State<App>,
+    session: Session,
+) -> Result<Json<Vec<Activity>>, ApiError> {
+    let rows: Vec<ActivityRow> = sqlx::query_as(concat!(
+        r#"SELECT c.post_id, c.author_id, u.display_name, c.body, p.body,
+                  to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+                  c.created_at > me.posts_seen_at
+           FROM (SELECT post_id, author_id, body, created_at FROM post_comments
+                 UNION ALL
+                 SELECT post_id, user_id, NULL, created_at FROM post_likes) c
+           JOIN posts p ON p.id = c.post_id
+           JOIN users u ON u.id = c.author_id
+           JOIN users me ON me.id = $1
+           WHERE p.author_id = $1 AND c.author_id <> $1
+             AND (p.expires_at IS NULL OR p.expires_at > now()) AND "#,
+        unblocked_comment!(),
+        " ORDER BY c.created_at DESC LIMIT 30"
+    ))
+    .bind(session.user_id)
+    .fetch_all(&app.db)
+    .await?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|(post_id, user_id, user_name, comment, post_text, created_at, unread)| Activity {
+                post_id,
+                user_id,
+                user_name,
+                comment,
+                post_text,
+                created_at,
+                unread,
+            })
             .collect(),
     ))
+}
+
+/// Chỉ đánh dấu tới mục client đã thấy, để mục đến sau vẫn là chưa xem.
+pub(crate) async fn seen(
+    State(app): State<App>,
+    session: Session,
+    Json(req): Json<ActivitySeen>,
+) -> Result<StatusCode, ApiError> {
+    let updated = sqlx::query(
+        "UPDATE users SET posts_seen_at = GREATEST(posts_seen_at, LEAST($2::timestamptz, clock_timestamp()))
+         WHERE id = $1",
+    )
+    .bind(session.user_id)
+    .bind(req.until)
+    .execute(&app.db)
+    .await;
+    match updated {
+        Ok(_) => Ok(StatusCode::NO_CONTENT),
+        // PostgreSQL báo lỗi khi chuỗi không phải thời điểm.
+        Err(sqlx::Error::Database(_)) => Err(invalid("invalid_time")),
+        Err(e) => Err(e.into()),
+    }
 }
 
 pub(crate) async fn image(

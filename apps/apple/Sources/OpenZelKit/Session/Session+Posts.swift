@@ -3,8 +3,22 @@ import Foundation
 /// Nhật ký và khoảnh khắc. KHÔNG mã hoá đầu cuối: server đọc được.
 /// Không lưu trên máy, mỗi lần mở thì tải lại.
 extension Session {
-    public func posts(moment: Bool = false, before: Int? = nil) async throws -> [Post] {
-        try await api.get("/v1/posts?moment=\(moment)" + (before.map { "&before=\($0)" } ?? ""))
+    public func posts(moment: Bool = false, author: String? = nil, before: Int? = nil) async throws -> [Post] {
+        try await api.get(
+            "/v1/posts?moment=\(moment)" + (author.map { "&author=\($0)" } ?? "")
+                + (before.map { "&before=\($0)" } ?? ""))
+    }
+
+    public func post(_ postId: String) async throws -> Post {
+        try await api.get("/v1/posts/\(postId)")
+    }
+
+    public func activity() async throws -> [Activity] {
+        try await api.get("/v1/posts/activity")
+    }
+
+    public func markActivitySeen(until: String) async throws {
+        _ = try await api.request("PUT", "/v1/posts/activity", body: ["until": until])
     }
 
     /// Ảnh được thu nhỏ và bỏ thông tin kèm theo trước khi gửi.

@@ -103,6 +103,17 @@ enum Snapshot {
         try await minh.createPost("Đang ở quán quen ☕️", images: [], moment: true)
         model.tab = .diary
         try await save("nhat-ky", output)
+        if let me = model.session?.me {
+            try await model.session?.createPost("Cuối tuần đi cà phê không?", images: [], moment: false)
+            if let post = try await minh.posts(author: me.id).first {
+                try await minh.like(true, postId: post.id)
+                try await minh.comment("Đi luôn!", postId: post.id)
+            }
+            try await model.refresh()
+            model.diaryAuthor = me
+            try await save("nhat-ky-mot-nguoi", output)
+            model.diaryAuthor = nil
+        }
         model.tab = .messages
     }
 

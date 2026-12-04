@@ -204,6 +204,8 @@ Văn bản tối đa 4000 ký tự (app kiểm tra), server giới hạn bản m
 - `POST /posts` `{text, images?: [JPEG base64], moment?}`: bài tối đa 2000 ký tự và 4 ảnh; khoảnh khắc 200 ký tự, 1 ảnh, ẩn sau 24 giờ. Mỗi ảnh tối đa 512 KB. 20 bài mỗi giờ
 - `GET /posts?moment=&author=&before=<seq>`: 20 bài, mới trước
 - `GET /posts/{id}/images/{n}`, `DELETE /posts/{id}`, `PUT, DELETE /posts/{id}/like`, `GET, POST /posts/{id}/comments`, `DELETE /posts/{id}/comments/{comment_id}`
+- `GET /posts/{id}`: một bài
+- `GET /posts/activity`: 30 lượt thích và bình luận mới nhất của người khác vào bài mình. `PUT /posts/activity` `{until}`: đã xem tới mốc đó. App hỏi mỗi 5 giây, banner không kèm nội dung bình luận
 - Thấy được: bài của mình và bạn bè, không ai chặn ai. Huỷ kết bạn thì hết thấy
 - Bình luận của người mình chặn thì ẩn. Người xem bài thấy cả bình luận của người không phải bạn mình
 - Khoảnh khắc hết hạn được xoá khỏi database ở lần đăng bài kế tiếp
