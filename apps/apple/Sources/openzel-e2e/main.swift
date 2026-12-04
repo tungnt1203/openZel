@@ -506,6 +506,39 @@ do {
 check(Content(decoding: Data(#"{"v":1,"type":"poll","question":"q","options":["1"]}"#.utf8)) == .unsupported,
       "binh chon sai tu app khac bi bo qua")
 
+// Sua tin.
+try await a.send("hen 3 gio", to: group)
+await eventually("B nhan tin se sua") { await texts(b, group.id).last == "hen 3 gio" }
+let editId = await chat(b, group.id)!.lines.last!.id
+try await b.send("ok", to: group, replyingTo: await line(b, group.id, editId))
+try await a.sync()
+try await a.edit(editId, text: "hen 4 gio", peer: group)
+await eventually("B thay tin da sua") {
+    let edited = await line(b, group.id, editId)
+    return edited?.text == "hen 4 gio" && edited?.edited == true
+}
+check(await chat(b, group.id)?.lines.last?.reply?.text == "hen 4 gio", "phan trich doi theo")
+try await b.edit(editId, text: "bi sua trom", peer: group)
+try await a.sync()
+check(await line(a, group.id, editId)?.text == "hen 4 gio", "khong sua duoc tin cua nguoi khac")
+check(await line(b, group.id, editId)?.text == "hen 4 gio", "may nguoi sua trom cung khong doi")
+
+// Nhap, nhan, nhac hen: chi tren may nay.
+try await b.setDraft("dang go do", peerId: group.id)
+check(await chat(b, group.id)?.draft == "dang go do", "luu nhap")
+try await b.setDraft("  ", peerId: group.id)
+check(await chat(b, group.id)?.draft == nil, "nhap trang thi xoa")
+try await b.setLabel("Công việc", peerId: group.id)
+check(await chat(b, group.id)?.label == "Công việc", "gan nhan")
+try await b.setReminder(Date(timeIntervalSinceNow: 60), lineId: editId, peerId: group.id)
+check(await chat(b, group.id)?.reminders(at: Date()).isEmpty == true, "chua den gio thi chua nhac")
+check(await chat(b, group.id)?.reminders(at: Date(timeIntervalSinceNow: 120)).map(\.id) == [editId], "den gio thi nhac")
+try await a.recall(editId, peer: group)
+await eventually("thu hoi thi bo nhac va dau da sua") {
+    let gone = await line(b, group.id, editId)
+    return gone?.recalled == true && gone?.remindAt == nil && gone?.edited == nil
+}
+
 // Ghim tin chung trong nhom, toi da 3.
 func pins(_ session: Session) async -> [String] { await chat(session, group.id)?.pinnedLines.map(\.text) ?? [] }
 try await b.pin(fromA.id, on: true, peer: group)

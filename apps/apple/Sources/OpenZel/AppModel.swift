@@ -21,6 +21,9 @@ final class AppModel {
     var busy = false
     var online = false
     var uploading = 0
+    /// Cập nhật theo vòng làm mới, để biết tin nào đến giờ nhắc.
+    var now = Date()
+    private var reminded: Set<String> = []
     /// Hội thoại đang có người gõ: ai, và thời điểm hết hiển thị.
     var typing: [String: (user: String, until: Date)] = [:]
     var sendsReadReceipts = UserDefaults.standard.object(forKey: "readReceipts") as? Bool ?? true {
@@ -304,7 +307,19 @@ final class AppModel {
                 } catch {
                     self.online = false
                 }
+                self.checkReminders()
                 try? await Task.sleep(for: .seconds(5))
+            }
+        }
+    }
+
+    /// Mỗi tin đến hạn chỉ kêu một lần; nó còn trong danh sách tới khi người dùng bỏ.
+    private func checkReminders() {
+        now = Date()
+        for chat in chats {
+            for line in chat.reminders(at: now) where reminded.insert(line.id).inserted {
+                notifications.show(chatId: chat.id, title: chat.peer.display_name, body: "Đến giờ bạn hẹn nhắc")
+                NSSound(named: "Ping")?.play()
             }
         }
     }
@@ -329,6 +344,7 @@ final class AppModel {
         covers = [:]
         avatarVersions = [:]
         typing = [:]
+        reminded = []
         selected = nil
         updateBadge()
     }

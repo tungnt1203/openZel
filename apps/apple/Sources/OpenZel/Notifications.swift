@@ -16,11 +16,11 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         center.requestAuthorization(options: [.alert]) { _, _ in }
     }
 
-    func show(chatId: String, title: String) {
+    func show(chatId: String, title: String, body: String = "Bạn có tin nhắn mới") {
         guard Self.available else { return }
         let content = UNMutableNotificationContent()
         content.title = title
-        content.body = "Bạn có tin nhắn mới"
+        content.body = body
         // Cùng hội thoại thì thay banner cũ.
         UNUserNotificationCenter.current().add(
             UNNotificationRequest(identifier: chatId, content: content, trigger: nil))

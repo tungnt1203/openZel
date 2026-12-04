@@ -145,11 +145,14 @@ Bản rõ của tin `application`, nằm trong phần mã hoá, là JSON:
 {"v":1,"type":"pin","target":"<id>","on":true}
 {"v":1,"type":"poll","question":"...","options":["...","..."]}
 {"v":1,"type":"vote","target":"<id>","choices":[0]}
+{"v":1,"type":"edit","target":"<id>","text":"..."}
 ```
 
 - Ghim chung cho cả hội thoại, ai cũng ghim và bỏ ghim được, giữ 3 tin mới nhất. Thiết bị đăng nhập sau không thấy tin ghim trước đó
 - Nhắc tên là chữ `@Tên` hoặc `@Tất cả` trong tin, app tự nhận ra. Hai người trùng tên thì cả hai được báo
 - Bình chọn (app chỉ cho tạo trong nhóm): 2 đến 10 mục, chọn nhiều được. `vote` thay toàn bộ lựa chọn của người gửi, rỗng là bỏ phiếu. Phiếu không ẩn danh
+- `edit`: chỉ người gửi tin gốc, chỉ tin chữ. App bản cũ không thấy chữ mới
+- Bản nháp, nhãn phân loại và nhắc hẹn chỉ nằm trên máy, không gửi lên server
 - Mỗi người một cảm xúc trên một tin; `emoji` rỗng là bỏ
 - Chỉ người gửi tin gốc thu hồi được, app nhận phải kiểm tra. Không giới hạn thời gian
 - Thu hồi là nhờ app bên kia ẩn đi, không bảo đảm đã xoá. File đã tải lên vẫn còn trên server

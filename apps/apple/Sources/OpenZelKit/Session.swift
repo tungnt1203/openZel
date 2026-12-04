@@ -714,9 +714,27 @@ public final class Session: @unchecked Sendable {
             lines[index].reactions = nil
             lines[index].poll = nil
             lines[index].recalled = true
+            lines[index].edited = nil
+            lines[index].remindAt = nil
             data.chats[peerId]?.pins?.removeAll { $0 == target }
             for other in lines.indices where lines[other].reply?.id == target {
                 lines[other].reply?.text = recalledText
+            }
+        case .edit(let target, let text):
+            // Như thu hồi: chỉ người gửi tin gốc, và chỉ tin chữ.
+            let kind: ChatLine.Kind = sender == me.id ? .mine : .theirs
+            let group = isGroup(peerId)
+            guard (1...4000).contains(text.count),
+                  let index = lines.firstIndex(where: {
+                      $0.id == target && $0.kind == kind && (!group || kind == .mine || $0.sender == sender)
+                  }),
+                  lines[index].recalled != true, lines[index].file == nil, lines[index].poll == nil,
+                  lines[index].text != text
+            else { return }
+            lines[index].text = text
+            lines[index].edited = true
+            for other in lines.indices where lines[other].reply?.id == target {
+                lines[other].reply?.text = String(text.prefix(100))
             }
         case .vote(let target, let choices):
             guard let index = lines.firstIndex(where: { $0.id == target && $0.poll != nil }),
@@ -877,6 +895,10 @@ public final class Session: @unchecked Sendable {
         try await send(.pin(target: lineId, on: on), to: peer)
     }
 
+    public func edit(_ lineId: String, text: String, peer: User) async throws {
+        try await send(.edit(target: lineId, text: text), to: peer)
+    }
+
     public func createPoll(_ question: String, options: [String], in group: User) async throws {
         guard Poll.valid(question, options) else { throw APIError("invalid_poll") }
         try await send(.poll(question: question, options: options), to: group)
@@ -918,6 +940,32 @@ public final class Session: @unchecked Sendable {
     public func setMuted(_ on: Bool, peerId: String) async throws {
         try await queue.run { [self] in
             data.chats[peerId]?.muted = on ? true : nil
+            try save()
+        }
+    }
+
+    public func setDraft(_ text: String, peerId: String) async throws {
+        try await queue.run { [self] in
+            let draft = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
+            guard data.chats[peerId] != nil, data.chats[peerId]?.draft != draft else { return }
+            data.chats[peerId]?.draft = draft
+            try save()
+        }
+    }
+
+    public func setLabel(_ label: String?, peerId: String) async throws {
+        try await queue.run { [self] in
+            data.chats[peerId]?.label = label
+            try save()
+        }
+    }
+
+    /// `nil` là bỏ nhắc.
+    public func setReminder(_ date: Date?, lineId: String, peerId: String) async throws {
+        try await queue.run { [self] in
+            guard let index = data.chats[peerId]?.lines.firstIndex(where: { $0.id == lineId && $0.recalled != true })
+            else { return }
+            data.chats[peerId]?.lines[index].remindAt = date
             try save()
         }
     }
