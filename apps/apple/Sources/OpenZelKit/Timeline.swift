@@ -10,6 +10,33 @@ public enum Timeline {
         return calendar.isDate(a, inSameDayAs: b) && abs(b.timeIntervalSince(a)) < 5 * 60
     }
 
+    /// Gộp các ảnh liền nhau cùng cụm thành một hàng. Ảnh có cảm xúc hay nhắc hẹn đứng riêng
+    /// để các dấu đó không bị che.
+    public static func albums(_ lines: [ChatLine], calendar: Calendar = .current) -> [[ChatLine]] {
+        func plain(_ line: ChatLine) -> Bool {
+            line.file?.isImage == true && line.reactions == nil && line.remindAt == nil && line.failed == nil
+        }
+        return lines.reduce(into: []) { rows, line in
+            if let last = rows.last?.last, plain(last), plain(line), sameRun(last, line, calendar: calendar) {
+                rows[rows.count - 1].append(line)
+            } else {
+                rows.append([line])
+            }
+        }
+    }
+
+    /// Chỉ nhận link web: link kiểu khác trong tin của người lạ có thể mở app trên máy.
+    public static func links(in text: String) -> [(range: Range<String.Index>, url: URL)] {
+        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+        else { return [] }
+        return detector.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { match in
+            guard let url = match.url, ["http", "https"].contains(url.scheme?.lowercased()),
+                  let range = Range(match.range, in: text)
+            else { return nil }
+            return (range, url)
+        }
+    }
+
     /// `true` nếu `line` mở đầu một ngày mới so với tin có giờ liền trước.
     public static func startsDay(_ line: ChatLine, after previous: Date?, calendar: Calendar = .current) -> Bool {
         guard let date = line.date else { return false }

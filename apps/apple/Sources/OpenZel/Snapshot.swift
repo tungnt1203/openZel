@@ -91,8 +91,24 @@ enum Snapshot {
         NSApp.appearance = NSAppearance(named: .darkAqua)
         try await save("toi", output)
         NSApp.appearance = nil
+        // Ảnh gộp lưới, sticker và link.
+        for color in [NSColor.systemTeal, .systemOrange, .systemPink, .systemGreen] {
+            try await me.sendFile(sample(color), name: "anh.png", to: group)
+        }
+        try await me.sendSticker("🥰", to: group)
+        try await me.send("Xem địa điểm ở https://example.com/da-lat nhé", to: group)
         model.selected = group
         try await save("nhom", output)
+    }
+
+    private static func sample(_ color: NSColor) -> Data {
+        let image = NSImage(size: NSSize(width: 200, height: 150), flipped: false) { rect in
+            color.setFill()
+            rect.fill()
+            return true
+        }
+        return image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:))?
+            .representation(using: .png, properties: [:]) ?? Data()
     }
 
     private static func save(_ name: String, _ output: URL) async throws {

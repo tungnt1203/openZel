@@ -674,7 +674,7 @@ public final class Session: @unchecked Sendable {
                 data.chats[peerId]?.lines.append(ChatLine(
                     id: message.client_msg_id, kind: own ? .mine : .theirs,
                     text: content.display, seq: message.seq, date: message.date, file: content.file,
-                    reply: content.quote, poll: content.poll, sender: sender))
+                    reply: content.quote, poll: content.poll, sticker: content.isSticker, sender: sender))
                 if !own {
                     let unread = data.chats[peerId]?.unread ?? 0
                     data.chats[peerId]?.unread = unread + 1
@@ -713,6 +713,7 @@ public final class Session: @unchecked Sendable {
             lines[index].reply = nil
             lines[index].reactions = nil
             lines[index].poll = nil
+            lines[index].sticker = nil
             lines[index].recalled = true
             lines[index].edited = nil
             lines[index].remindAt = nil
@@ -729,6 +730,7 @@ public final class Session: @unchecked Sendable {
                       $0.id == target && $0.kind == kind && (!group || kind == .mine || $0.sender == sender)
                   }),
                   lines[index].recalled != true, lines[index].file == nil, lines[index].poll == nil,
+                  lines[index].sticker != true,
                   lines[index].text != text
             else { return }
             lines[index].text = text
@@ -895,6 +897,11 @@ public final class Session: @unchecked Sendable {
         try await send(.pin(target: lineId, on: on), to: peer)
     }
 
+    public func sendSticker(_ sticker: String, to peer: User) async throws {
+        guard sticker.count == 1 else { throw APIError("unsupported_content") }
+        try await send(.sticker(sticker), to: peer)
+    }
+
     public func edit(_ lineId: String, text: String, peer: User) async throws {
         try await send(.edit(target: lineId, text: text), to: peer)
     }
@@ -1028,7 +1035,7 @@ public final class Session: @unchecked Sendable {
         let sender = isGroup(peerId) ? me.id : nil
         data.chats[peerId]?.lines.append(ChatLine(
             id: id, kind: .mine, text: content.display, date: Date(), file: content.file,
-            reply: content.quote, poll: content.poll, sender: sender))
+            reply: content.quote, poll: content.poll, sticker: content.isSticker, sender: sender))
     }
 
     private func flush() async throws {
