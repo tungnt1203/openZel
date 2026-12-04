@@ -6,3 +6,5 @@ upload/
 apps/apple/.build/
 apps/apple/Generated/
 apps/apple/Sources/OpenZelCore/openzel_core.swift
+# Sinh bằng XcodeGen.
+apps/apple/*.xcodeproj/

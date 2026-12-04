@@ -1,3 +1,18 @@
 [workspace]
 members = ["crates/openzel-core", "crates/openzel-protocol", "crates/openzel-server"]
 resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+# Thư viện dùng ở nhiều crate: khai phiên bản một chỗ.
+[workspace.dependencies]
+openzel-core = { path = "crates/openzel-core" }
+openzel-protocol = { path = "crates/openzel-protocol" }
+openmls = "=0.10.0-rc.1"
+openmls_rust_crypto = "=0.7.0-rc.1"
+openmls_basic_credential = "=0.7.0-rc.1"
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+uuid = { version = "1", features = ["serde"] }
