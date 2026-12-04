@@ -22,3 +22,15 @@ public struct Comment: Codable, Identifiable, Hashable, Sendable {
     public let created_at: String
     public var date: Date? { serverDate(created_at) }
 }
+
+/// Lượt thích hoặc bình luận của người khác vào bài của mình.
+public struct Activity: Codable, Hashable, Sendable {
+    public let post_id: String
+    public let user_id: String
+    public let user_name: String
+    /// `nil` là lượt thích.
+    public let comment: String?
+    public let post_text: String
+    public let created_at: String
+    public var unread: Bool
+}

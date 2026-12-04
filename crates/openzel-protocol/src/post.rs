@@ -46,3 +46,22 @@ pub struct Comment {
     pub text: String,
     pub created_at: String,
 }
+
+/// Một lượt thích hoặc bình luận của người khác vào bài của mình.
+#[derive(Serialize, Deserialize)]
+pub struct Activity {
+    pub post_id: Uuid,
+    pub user_id: Uuid,
+    pub user_name: String,
+    /// Nội dung bình luận; `None` là lượt thích.
+    pub comment: Option<String>,
+    pub post_text: String,
+    pub created_at: String,
+    pub unread: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct ActivitySeen {
+    /// `created_at` của mục mới nhất đã xem.
+    pub until: String,
+}

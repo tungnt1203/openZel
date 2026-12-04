@@ -99,3 +99,39 @@ async fn only_friends_see_posts_and_blocking_hides_them() {
     assert!(feed(&app, &c, "").await.is_empty());
     assert_eq!(act(&app, &a, "DELETE", &post, Value::Null).await.0, 204);
 }
+
+#[tokio::test]
+async fn owner_is_told_about_likes_and_comments_until_seen() {
+    let (app, _) = app().await;
+    let (a, b) = (person(&app).await, person(&app).await);
+    for (from, to) in [(&a, &b), (&b, &a)] {
+        act(&app, from, "POST", &format!("/v1/friends/{}", to.id), Value::Null).await;
+    }
+    let (_, created) = act(&app, &a, "POST", "/v1/posts", json!({"text": "bai"})).await;
+    let post = format!("/v1/posts/{}", created["id"].as_str().unwrap());
+    // Thích và bình luận bài của chính mình thì không báo.
+    act(&app, &a, "PUT", &format!("{post}/like"), Value::Null).await;
+    act(&app, &b, "PUT", &format!("{post}/like"), Value::Null).await;
+    let activity = "/v1/posts/activity";
+    let (status, first) = act(&app, &a, "GET", activity, Value::Null).await;
+    assert_eq!(status, 200, "{first}");
+    assert_eq!(first.as_array().unwrap().len(), 1);
+    assert_eq!((first[0]["comment"].is_null(), first[0]["unread"].as_bool()), (true, Some(true)));
+
+    // Bình luận đến sau khi đã tải danh sách vẫn còn là chưa xem.
+    act(&app, &b, "POST", &format!("{post}/comments"), json!({"text": "hay"})).await;
+    let until = json!({"until": first[0]["created_at"]});
+    assert_eq!(act(&app, &a, "PUT", activity, until).await.0, 204);
+    let (_, later) = act(&app, &a, "GET", activity, Value::Null).await;
+    let unread: Vec<bool> = later.as_array().unwrap().iter().map(|x| x["unread"].as_bool().unwrap()).collect();
+    assert_eq!(unread, [true, false]);
+    assert_eq!(later[0]["comment"], "hay");
+    assert_eq!(act(&app, &a, "PUT", activity, json!({"until": "khong phai gio"})).await.0, 400);
+
+    // Mở một bài theo id; người lạ không mở được.
+    assert_eq!(act(&app, &b, "GET", &post, Value::Null).await.1["likes"], 2);
+    let stranger = person(&app).await;
+    assert_eq!(act(&app, &stranger, "GET", &post, Value::Null).await.0, 404);
+    assert_eq!(feed(&app, &b, &format!("?author={}", a.id)).await.len(), 1);
+    assert!(feed(&app, &b, &format!("?author={}", b.id)).await.is_empty());
+}

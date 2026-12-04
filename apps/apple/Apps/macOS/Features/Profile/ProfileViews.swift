@@ -220,7 +220,16 @@ struct ProfileSheet: View {
             if let date = profile?.birthday.flatMap(birthdayFormat.date) {
                 LabeledContent("Ngày sinh") { Text(date, format: .dateTime.day().month().year()) }
             }
-            Button("Đóng") { dismiss() }.keyboardShortcut(.cancelAction)
+            HStack {
+                if user.id == model.session?.me.id || model.friends.friends.contains(where: { $0.id == user.id }) {
+                    Button("Xem Nhật ký") {
+                        model.diaryAuthor = user
+                        model.tab = .diary
+                        dismiss()
+                    }
+                }
+                Button("Đóng") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
         }
         .padding(24)
         .frame(width: 360)
