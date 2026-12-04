@@ -703,6 +703,25 @@ do {
 try await a.changePassword(old: "mat-khau-thu", new: "mat-khau-moi")
 check((try? await a.friends()) != nil, "phien dang dung van con")
 
+// Nhat ky va khoanh khac (khong ma hoa dau cuoi).
+try await a.createPost("bai dau tien", images: [jpegWithLocation()])
+let feed = try await b.posts()
+check(feed.first?.text == "bai dau tien" && feed.first?.image_count == 1, "ban be thay bai")
+let postId = feed[0].id
+let postPhoto = try await b.postImage(postId, 0)
+check(!hasLocation(postPhoto) && postPhoto.count <= 512 * 1024, "anh dang bai khong con vi tri")
+try await b.like(true, postId: postId)
+try await b.comment("hay qua", postId: postId)
+let liked = try await a.posts()[0]
+check(liked.likes == 1 && liked.comments == 1 && !liked.liked, "chu bai thay thich va binh luan")
+let said = try await a.comments(postId)
+check(said.map(\.text) == ["hay qua"] && said[0].date != nil, "doc duoc binh luan")
+try await a.createPost("khoanh khac", images: [], moment: true)
+check(try await b.posts(moment: true).map(\.text) == ["khoanh khac"], "ban be thay khoanh khac")
+check(try await b.posts().map(\.text) == ["bai dau tien"], "khoanh khac khong vao nhat ky")
+try await a.deletePost(postId)
+check(try await b.posts().isEmpty, "xoa bai")
+
 try await b.block(a.me.id)
 try await a.send("bi chan", to: bUser)
 check(await chat(a, bUser.id)?.lines.last?.failed == "cannot_send", "bi chan thi tin bao loi")

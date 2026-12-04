@@ -3,10 +3,11 @@ import OpenZelKit
 import SwiftUI
 
 struct MainView: View {
-    enum Tab { case messages, contacts }
-
     @Bindable var model: AppModel
-    @State private var tab = Tab.messages
+    private var tab: AppModel.Tab {
+        get { model.tab }
+        nonmutating set { model.tab = newValue }
+    }
     @State private var phone = ""
     @State private var query = ""
     @State private var showingDevices = false
@@ -28,6 +29,9 @@ struct MainView: View {
     var body: some View {
         HStack(spacing: 0) {
             rail
+            if tab == .diary {
+                DiaryView(model: model)
+            } else {
             sidebar
             Divider()
             if let peer = model.selected {
@@ -42,6 +46,7 @@ struct MainView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Theme.canvas)
+            }
             }
         }
         .ignoresSafeArea(.container, edges: .top)
@@ -115,6 +120,7 @@ struct MainView: View {
                 "person.crop.rectangle.stack.fill", "Danh bạ", selected: tab == .contacts,
                 badge: model.friends.incoming.count
             ) { tab = .contacts }
+            railButton("photo.stack.fill", "Nhật ký", selected: tab == .diary) { tab = .diary }
             Spacer()
             railButton("gearshape.fill", "Thiết bị và quyền riêng tư") { showingDevices = true }
             railButton("rectangle.portrait.and.arrow.right", "Đăng xuất") { model.logout() }

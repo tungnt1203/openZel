@@ -46,6 +46,27 @@ enum Files {
     static func avatar(_ data: Data) throws -> Data { try picture(data, width: 256, height: 256) }
     static func cover(_ data: Data) throws -> Data { try picture(data, width: 960, height: 360) }
 
+    private static let maxPhoto = 512 * 1024
+
+    /// Ảnh đăng Nhật ký: giữ tỉ lệ, cạnh dài tối đa 1280, nhỏ hơn 512 KB.
+    static func photo(_ data: Data) throws -> Data {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceThumbnailMaxPixelSize: 1280,
+              ] as CFDictionary)
+        else { throw APIError("invalid_image") }
+        var scale = 1.0
+        // Ảnh nhiều chi tiết thì thu nhỏ dần cho tới khi đủ nhỏ.
+        while true {
+            let result = try picture(
+                data, width: max(1, Int(Double(image.width) * scale)), height: max(1, Int(Double(image.height) * scale)))
+            if result.count <= maxPhoto { return result }
+            scale *= 0.75
+        }
+    }
+
     /// Cắt giữa theo tỉ lệ, thu về đúng cỡ, nền trắng, ghi lại thành JPEG.
     private static func picture(_ data: Data, width: Int, height: Int) throws -> Data {
         let bad = APIError("invalid_avatar")

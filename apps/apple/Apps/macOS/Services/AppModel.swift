@@ -5,6 +5,8 @@ import OpenZelKit
 
 @MainActor @Observable
 final class AppModel {
+    enum Tab { case messages, contacts, diary }
+    var tab = Tab.messages
     var session: Session?
     var chats: [Chat] = []
     var friends = FriendList()
@@ -94,6 +96,9 @@ final class AppModel {
             "invalid_group_name": "Tên nhóm cần 1 đến 50 ký tự",
             "invalid_members": "Nhóm cần từ 2 đến 50 người",
             "admins_only": "Nhóm này chỉ trưởng và phó nhóm được gửi tin",
+            "invalid_post": "Bài đăng cần chữ hoặc ảnh, và không quá dài",
+            "invalid_image": "Không đọc được ảnh này",
+            "invalid_comment": "Bình luận tối đa 500 ký tự",
             "invalid_poll": "Bình chọn cần câu hỏi và 2 đến 10 lựa chọn",
             "wrong_password": "Mật khẩu hiện tại không đúng",
             "bad_code": "Không đọc được mã kết bạn",
@@ -387,6 +392,7 @@ final class AppModel {
         avatarVersions = [:]
         typing = [:]
         reminded = []
+        tab = .messages
         notice = nil
         selected = nil
         updateBadge()
