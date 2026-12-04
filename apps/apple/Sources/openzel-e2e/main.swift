@@ -105,7 +105,7 @@ check(await chat(a, bUser.id)?.unread == nil, "da xem khong tinh la tin chua doc
 
 final class Flag: @unchecked Sendable { var from: String? }
 let flag = Flag()
-a.onTyping = { flag.from = $0 }
+a.onTyping = { _, user in flag.from = user }
 await b.sendTyping(to: a.me.id)
 await eventually("A thay B dang go") { flag.from == bUser.id }
 
@@ -464,6 +464,47 @@ await eventually("khong thu hoi duoc tin nguoi khac trong nhom") {
 try await c.sendFile(secret, name: "nhom.txt", to: group)
 await eventually("B nhan file nhom") { await lastFile(b, group.id)?.name == "nhom.txt" }
 check(try await b.fileData(await lastFile(b, group.id)!) == secret, "B tai duoc file nhom")
+
+// Da xem va dang go trong nhom.
+try await b.markRead(group.id)
+try await a.send("ai xem roi", to: group)
+await eventually("B nhan tin de xem") { await texts(b, group.id).last == "ai xem roi" }
+try await b.markRead(group.id)
+await eventually("A biet B da xem tin trong nhom") {
+    guard let mine = await chat(a, group.id), let seq = mine.lines.last(where: { $0.kind == .mine })?.seq
+    else { return false }
+    return mine.readers(of: seq) == ["Binh"]
+}
+final class Typed: @unchecked Sendable { var chat: String?; var user: String? }
+let typed = Typed()
+a.onTyping = { typed.chat = $0; typed.user = $1 }
+await b.sendTyping(to: group.id)
+await eventually("A thay B dang go trong nhom") { typed.chat == group.id && typed.user == bUser.id }
+
+// Binh chon.
+try await a.createPoll("An gi?", options: ["Pho", "Bun"], in: group)
+await eventually("B nhan binh chon") { await chat(b, group.id)?.lines.last?.poll?.options == ["Pho", "Bun"] }
+let pollId = await chat(b, group.id)!.lines.last!.id
+func poll(_ session: Session) async -> Poll? { await line(session, group.id, pollId)?.poll }
+try await b.vote([1, 0, 1], on: pollId, in: group)
+try await c.sync()
+try await c.vote([1], on: pollId, in: group)
+await eventually("moi nguoi thay phieu") {
+    let result = await poll(a)
+    return result?.count(0) == 1 && result?.count(1) == 2 && result?.votes[bUser.id] == [0, 1]
+}
+try await b.vote([5], on: pollId, in: group)
+try await b.vote([], on: pollId, in: group)
+await eventually("bo phieu") {
+    let result = await poll(a)
+    return result?.count(1) == 1 && result?.votes[bUser.id] == nil
+}
+do {
+    try await a.createPoll("x", options: ["mot"], in: group)
+    check(false, "binh chon thieu lua chon phai bi tu choi")
+} catch { check((error as? APIError)?.code == "invalid_poll", "binh chon thieu lua chon bi tu choi") }
+check(Content(decoding: Data(#"{"v":1,"type":"poll","question":"q","options":["1"]}"#.utf8)) == .unsupported,
+      "binh chon sai tu app khac bi bo qua")
 
 // Ghim tin chung trong nhom, toi da 3.
 func pins(_ session: Session) async -> [String] { await chat(session, group.id)?.pinnedLines.map(\.text) ?? [] }

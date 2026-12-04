@@ -7,7 +7,9 @@ use axum::{
     Json,
 };
 use base64::{prelude::BASE64_STANDARD, Engine};
-use openzel_protocol::{Group, GroupMember, GroupName, Message, MessageKind, NewGroup, NewMember};
+use openzel_protocol::{
+    Group, GroupMember, GroupName, Message, MessageKind, NewGroup, NewMember, ServerFrame,
+};
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -267,6 +269,22 @@ pub(crate) async fn is_group(app: &App, id: Uuid) -> Result<bool, sqlx::Error> {
         .await
 }
 
+/// "Đang gõ" tới các thành viên khác. Người ngoài nhóm thì bỏ qua.
+pub(crate) async fn typing(app: &App, session: &Session, id: Uuid) {
+    let members = match member_ids(app, id).await {
+        Ok(members) if members.contains(&session.user_id) => members,
+        Ok(_) => return,
+        Err(e) => return eprintln!("database: {e}"),
+    };
+    let frame = ServerFrame::Typing { from: session.user_id, group: Some(id) };
+    let Ok(frame) = serde_json::to_string(&frame) else { return };
+    for user in members {
+        if user != session.user_id {
+            app.hub.push(user, &frame, &[]);
+        }
+    }
+}
+
 /// Lưu tin gửi vào nhóm. Trả thêm danh sách người nhận để đẩy tin.
 pub(crate) async fn store(
     app: &App,
@@ -276,7 +294,10 @@ pub(crate) async fn store(
     let me = session.user_id;
     let id = msg.to;
     // Nhóm đông thì `welcome` và `group_info` lớn hơn một tin thường.
-    let max = if msg.kind == MessageKind::Application { MAX_CIPHERTEXT } else { 4 * MAX_CIPHERTEXT };
+    let max = match msg.kind {
+        MessageKind::Application | MessageKind::Receipt => MAX_CIPHERTEXT,
+        _ => 4 * MAX_CIPHERTEXT,
+    };
     let ciphertext = decode(&msg.ciphertext, max).ok_or("invalid")?;
     let welcome = match &msg.welcome {
         Some(data) if msg.kind == MessageKind::Commit => {
@@ -286,11 +307,10 @@ pub(crate) async fn store(
         None => None,
     };
     let group_info = match (msg.kind, &msg.group_info) {
-        (MessageKind::Application, _) => None,
+        (MessageKind::Application | MessageKind::Receipt, _) => None,
         (MessageKind::Welcome | MessageKind::Commit, Some(data)) => {
             Some(decode(data, 4 * MAX_CIPHERTEXT).ok_or("invalid")?)
         }
-        // Nhóm chưa có "đã xem".
         _ => return Err("invalid".into()),
     };
     let (mut tx, _) = lock(app, id, me).await.map_err(|_| "cannot_send")?;
@@ -314,7 +334,8 @@ pub(crate) async fn store(
     if let Some((conversation, seq)) = existing {
         return if conversation == id { Ok((seq, None)) } else { Err("invalid".into()) };
     }
-    if !app.sends.take(&me.to_string()) {
+    let limiter = if msg.kind == MessageKind::Receipt { &app.receipts } else { &app.sends };
+    if !limiter.take(&me.to_string()) {
         return Err("too_many_requests".into());
     }
     let (epoch, previous, stale): (i64, Vec<u8>, bool) =
@@ -328,7 +349,7 @@ pub(crate) async fn store(
         _ if previous.is_empty() => return Err("no_group".into()),
         _ if msg.epoch != epoch => return Err("stale_epoch".into()),
         // Phải xoá người đã rời khỏi nhóm MLS trước: client đồng bộ rồi mã hoá lại.
-        MessageKind::Application if stale => return Err("stale_epoch".into()),
+        MessageKind::Application | MessageKind::Receipt if stale => return Err("stale_epoch".into()),
         _ => {}
     }
     if let Some(info) = &group_info {
@@ -405,7 +426,8 @@ async fn insert(
     let name = match kind {
         MessageKind::Welcome => "welcome",
         MessageKind::Commit => "commit",
-        _ => "application",
+        MessageKind::Application => "application",
+        MessageKind::Receipt => "receipt",
     };
     let created_at: String = sqlx::query_scalar(
         r#"INSERT INTO messages

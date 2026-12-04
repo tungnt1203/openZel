@@ -107,7 +107,8 @@ Nhóm là một dòng `conversations` không có `user_low`, `user_high`, có `n
 - Đổi thành viên hoặc tên: server đẩy `{"type":"changed"}`, app đồng bộ lại
 - Sau khi xoá người, `stale` bật: tin thường bị trả `stale_epoch` cho tới khi có commit xoá lá của họ
 - File: `POST /files?to={id nhóm}`
-- Chưa có "đã xem" và "đang gõ" trong nhóm. Chặn nhau không ảnh hưởng tin trong nhóm chung
+- "Đã xem": tin `receipt` như chat 1-1, mỗi máy nhớ mốc của từng người. "Đang gõ": `to` là id nhóm, thành viên khác nhận `{"type":"typing","from":"<user_id>","group":"<id>"}`
+- Chặn nhau không ảnh hưởng tin trong nhóm chung
 - Hạn mức lấy KeyPackage nâng lên 120 mỗi giờ
 
 ## Quy ước cho client
@@ -142,10 +143,13 @@ Bản rõ của tin `application`, nằm trong phần mã hoá, là JSON:
 {"v":1,"type":"react","target":"<id>","emoji":"❤️"}
 {"v":1,"type":"recall","target":"<id>"}
 {"v":1,"type":"pin","target":"<id>","on":true}
+{"v":1,"type":"poll","question":"...","options":["...","..."]}
+{"v":1,"type":"vote","target":"<id>","choices":[0]}
 ```
 
 - Ghim chung cho cả hội thoại, ai cũng ghim và bỏ ghim được, giữ 3 tin mới nhất. Thiết bị đăng nhập sau không thấy tin ghim trước đó
 - Nhắc tên là chữ `@Tên` hoặc `@Tất cả` trong tin, app tự nhận ra. Hai người trùng tên thì cả hai được báo
+- Bình chọn (app chỉ cho tạo trong nhóm): 2 đến 10 mục, chọn nhiều được. `vote` thay toàn bộ lựa chọn của người gửi, rỗng là bỏ phiếu. Phiếu không ẩn danh
 - Mỗi người một cảm xúc trên một tin; `emoji` rỗng là bỏ
 - Chỉ người gửi tin gốc thu hồi được, app nhận phải kiểm tra. Không giới hạn thời gian
 - Thu hồi là nhờ app bên kia ẩn đi, không bảo đảm đã xoá. File đã tải lên vẫn còn trên server
