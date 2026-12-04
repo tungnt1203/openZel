@@ -146,6 +146,7 @@ Bản rõ của tin `application`, nằm trong phần mã hoá, là JSON:
 {"v":1,"type":"poll","question":"...","options":["...","..."]}
 {"v":1,"type":"vote","target":"<id>","choices":[0]}
 {"v":1,"type":"edit","target":"<id>","text":"..."}
+{"v":1,"type":"sticker","sticker":"🐶"}
 ```
 
 - Ghim chung cho cả hội thoại, ai cũng ghim và bỏ ghim được, giữ 3 tin mới nhất. Thiết bị đăng nhập sau không thấy tin ghim trước đó

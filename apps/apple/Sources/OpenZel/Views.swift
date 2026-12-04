@@ -373,7 +373,7 @@ struct MainView: View {
 
     private func preview(_ line: ChatLine?, in chat: Chat) -> String {
         guard let line else { return "Chưa có tin nhắn" }
-        let text = line.file.map {
+        let text = line.sticker == true ? "[Sticker] \(line.text)" : line.file.map {
             $0.voiceSeconds != nil ? "[Tin nhắn thoại]" : $0.isImage ? "[Hình ảnh]" : "[File] \($0.name)"
         } ?? line.text
         if line.kind == .mine { return "Bạn: \(text)" }
@@ -439,6 +439,8 @@ struct ChatView: View {
     @State private var showingMedia = false
     @AppStorage("showInfo") private var showingInfo = false
     @State private var pickingEmoji = false
+    @State private var pickingSticker = false
+    @State private var viewing: ChatLine?
     @State private var creatingPoll = false
     @State private var recorder = VoiceRecorder()
     @FocusState private var typingFocused: Bool
@@ -489,11 +491,13 @@ struct ChatView: View {
                     if (chat?.lines.count ?? 0) > shown {
                         Button("Xem tin cũ hơn") { shown += 50 }.buttonStyle(.link)
                     }
-                    let lines = Array((chat?.lines ?? []).suffix(shown))
-                    ForEach(Array(lines.enumerated()), id: \.element.self) { index, line in
-                        let previous = index > 0 ? lines[index - 1] : nil
+                    let rows = Timeline.albums(Array((chat?.lines ?? []).suffix(shown)))
+                    let lines = rows.flatMap { $0 }
+                    ForEach(Array(rows.enumerated()), id: \.element.first?.id) { position, row in
+                        let line = row[0]
+                        let before = rows[..<position].flatMap { $0 }
                         // Thông báo không có giờ: so với tin có giờ gần nhất.
-                        let newDay = Timeline.startsDay(line, after: lines[..<index].last { $0.date != nil }?.date)
+                        let newDay = Timeline.startsDay(line, after: before.last { $0.date != nil }?.date)
                         if newDay, let date = line.date {
                             Text(Timeline.dayLabel(date))
                                 .font(.caption2).foregroundStyle(.secondary)
@@ -501,9 +505,11 @@ struct ChatView: View {
                                 .background(.quaternary, in: Capsule())
                                 .padding(.vertical, 8)
                         }
-                        let first = newDay || !(previous.map { Timeline.sameRun($0, line) } ?? false)
-                        let last = index == lines.count - 1 || !Timeline.sameRun(line, lines[index + 1])
-                        bubble(line, first: first, last: last).padding(.top, first ? 6 : 0)
+                        let first = newDay || !(before.last.map { Timeline.sameRun($0, line) } ?? false)
+                        let next = before.count + row.count
+                        let last = next >= lines.count || !Timeline.sameRun(row[row.count - 1], lines[next])
+                        // Giờ, "Đã xem" và trạng thái gửi tính theo ảnh cuối của hàng.
+                        bubble(row[row.count - 1], album: row, first: first, last: last).padding(.top, first ? 6 : 0)
                     }
                 }
                 .padding()
@@ -593,9 +599,10 @@ struct ChatView: View {
             let (text, id, session) = (editingId == nil ? draft : savedDraft, peer.id, model.session)
             model.perform { try await session?.setDraft(text, peerId: id) }
         }
-        .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.item]) { result in
-            if case .success(let url) = result { model.sendFile(url, to: peer) }
+        .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            if case .success(let urls) = result { model.sendFiles(urls, to: peer) }
         }
+        .sheet(item: $viewing) { ImageViewer(model: model, chatId: peer.id, lineId: $0.id) }
         // Chỉ tính là đã đọc khi cửa sổ đang được dùng.
         .onChange(of: chat?.unread, initial: true) { markRead() }
         .onChange(of: windowState) { markRead() }
@@ -608,7 +615,7 @@ struct ChatView: View {
         .dropDestination(for: URL.self) { urls, _ in
             let files = urls.filter { $0.isFileURL && !$0.hasDirectoryPath }
             guard chat?.left != true, !isBlocked, !files.isEmpty else { return false }
-            for url in files { model.sendFile(url, to: peer) }
+            model.sendFiles(files, to: peer)
             return true
         }
         .sheet(item: $forwarding) { ForwardSheet(model: model, line: $0) }
@@ -654,6 +661,13 @@ struct ChatView: View {
                 IconButton(icon: "face.smiling", title: "Biểu tượng cảm xúc", active: pickingEmoji) { pickingEmoji.toggle() }
                     .popover(isPresented: $pickingEmoji, arrowEdge: .top) {
                         EmojiPicker { draft += $0 }
+                    }
+                IconButton(icon: "face.dashed", title: "Sticker", active: pickingSticker) { pickingSticker.toggle() }
+                    .popover(isPresented: $pickingSticker, arrowEdge: .top) {
+                        StickerPicker { sticker in
+                            pickingSticker = false
+                            model.perform { try await model.session?.sendSticker(sticker, to: peer) }
+                        }
                     }
                 IconButton(icon: "paperclip", title: "Gửi ảnh hoặc file") { pickingFile = true }
                 IconButton(icon: "mic", title: "Ghi tin nhắn thoại") { model.perform { try await recorder.start() } }
@@ -740,7 +754,7 @@ struct ChatView: View {
         }
     }
 
-    private func bubble(_ line: ChatLine, first: Bool, last: Bool) -> some View {
+    private func bubble(_ line: ChatLine, album: [ChatLine], first: Bool, last: Bool) -> some View {
         HStack(alignment: .top, spacing: 8) {
             if line.kind != .theirs { Spacer(minLength: 40) }
             // Ảnh đại diện chỉ ở tin đầu cụm; các tin sau chừa chỗ cho thẳng hàng.
@@ -758,6 +772,8 @@ struct ChatView: View {
                 }
                 if line.kind == .notice {
                     Text(line.text).font(.caption).foregroundStyle(.secondary)
+                } else if album.count > 1 {
+                    albumView(album)
                 } else {
                     content(line, last: last)
                         .contextMenu { actions(line) }
@@ -769,7 +785,7 @@ struct ChatView: View {
                     }
                 }
                 // Tin chữ đã có giờ trong bong bóng.
-                if last, let date = line.date, line.kind != .notice, line.file != nil || line.poll != nil {
+                if last, let date = line.date, line.kind != .notice, line.file != nil || line.poll != nil || line.sticker == true {
                     Text(Timeline.time(date))
                         .font(.caption2).foregroundStyle(.secondary)
                 }
@@ -796,7 +812,9 @@ struct ChatView: View {
         } else if let file = line.file, let seconds = file.voiceSeconds {
             VoiceBubble(model: model, file: file, seconds: seconds)
         } else if let file = line.file {
-            FileBubble(model: model, file: file)
+            FileBubble(model: model, file: file) { viewing = line }
+        } else if line.sticker == true {
+            Text(line.text).font(.system(size: 72)).accessibilityLabel("Sticker \(line.text)")
         } else {
             VStack(alignment: .leading, spacing: 4) {
                 if let quote = line.reply { quoteView(quote) }
@@ -820,6 +838,18 @@ struct ChatView: View {
             .shadow(color: .black.opacity(0.07), radius: 1, y: 1)
             .frame(maxWidth: 480, alignment: line.kind == .mine ? .trailing : .leading)
         }
+    }
+
+    private func albumView(_ album: [ChatLine]) -> some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.fixed(130), spacing: 4), count: album.count == 4 ? 2 : min(album.count, 3)), spacing: 4) {
+            ForEach(album) { line in
+                if let file = line.file {
+                    Thumbnail(model: model, file: file, size: 130) { viewing = line }
+                        .contextMenu { actions(line) }
+                }
+            }
+        }
+        .fixedSize()
     }
 
     private func pollView(_ line: ChatLine, _ poll: Poll) -> some View {
@@ -856,6 +886,11 @@ struct ChatView: View {
     /// Tô đậm các đoạn `@Tên` trong nhóm.
     private func highlighted(_ text: String) -> AttributedString {
         var result = AttributedString(text)
+        for link in Timeline.links(in: text) {
+            guard let range = Range(link.range, in: result) else { continue }
+            result[range].link = link.url
+            result[range].underlineStyle = .single
+        }
         guard let members = chat?.members else { return result }
         let names = [Mentions.everyone] + members.map(\.display_name)
         for found in Mentions.ranges(in: text, names: names) {
@@ -871,7 +906,10 @@ struct ChatView: View {
         if let chat, let index = chat.lines.firstIndex(of: line) {
             shown = max(shown, chat.lines.count - index)
         }
-        DispatchQueue.main.async { proxy.scrollTo(line, anchor: .center) }
+        // Ảnh gộp thì cuộn tới hàng chứa nó.
+        let rows = Timeline.albums(Array((chat?.lines ?? []).suffix(shown)))
+        let row = rows.first { $0.contains { $0.id == line.id } }?.first?.id
+        DispatchQueue.main.async { proxy.scrollTo(row, anchor: .center) }
     }
 
     private func searchBar(_ proxy: ScrollViewProxy) -> some View {
@@ -979,7 +1017,7 @@ struct ChatView: View {
                 NSPasteboard.general.setString(line.text, forType: .string)
             }
         }
-        if sent && line.kind == .mine && line.file == nil && line.poll == nil && chat?.pending == false && !isBlocked {
+        if sent && line.kind == .mine && line.file == nil && line.poll == nil && line.sticker != true && chat?.pending == false && !isBlocked {
             Button("Sửa tin") { startEditing(line) }
         }
         if line.seq != nil && line.recalled != true {
@@ -1351,12 +1389,16 @@ struct VoiceBubble: View {
 struct FileBubble: View {
     let model: AppModel
     let file: FileRef
+    /// Bấm vào ảnh để xem lớn.
+    var open: (() -> Void)?
     @State private var image: NSImage?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let image {
                 Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: 260, maxHeight: 260)
+                    .onTapGesture { open?() }
+                    .accessibilityAddTraits(open == nil ? [] : .isButton)
             }
             HStack {
                 Image(systemName: file.isImage ? "photo" : "doc")
@@ -1376,13 +1418,5 @@ struct FileBubble: View {
         }
     }
 
-    private func save() {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = (file.name as NSString).lastPathComponent
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        model.perform {
-            guard let data = try await model.session?.fileData(file) else { return }
-            try data.write(to: url, options: .atomic)
-        }
-    }
+    private func save() { model.save(file) }
 }

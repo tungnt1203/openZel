@@ -40,6 +40,8 @@ enum Content: Equatable {
     case vote(target: String, choices: [Int])
     /// Người gửi sửa chữ của tin `target` của chính mình.
     case edit(target: String, text: String)
+    /// Một biểu tượng hiện cỡ lớn.
+    case sticker(String)
     /// Loại hoặc phiên bản do app mới hơn gửi.
     case unsupported
 
@@ -56,6 +58,7 @@ enum Content: Equatable {
         var question: String?
         var options: [String]?
         var choices: [Int]?
+        var sticker: String?
     }
 
     private struct Header: Decodable {
@@ -77,6 +80,7 @@ enum Content: Equatable {
             wire = Wire(v: 1, type: "poll", question: question, options: options)
         case .vote(let target, let choices): wire = Wire(v: 1, type: "vote", target: target, choices: choices)
         case .edit(let target, let text): wire = Wire(v: 1, type: "edit", text: text, target: target)
+        case .sticker(let sticker): wire = Wire(v: 1, type: "sticker", sticker: sticker)
         case .unsupported: throw APIError("unsupported_content")
         }
         return try JSONEncoder().encode(wire)
@@ -102,6 +106,7 @@ enum Content: Equatable {
         case ("vote", _, _) where wire?.target != nil && wire?.choices != nil:
             self = .vote(target: wire!.target!, choices: wire!.choices!)
         case ("edit", let text?, _) where wire?.target != nil: self = .edit(target: wire!.target!, text: text)
+        case ("sticker", _, _) where wire?.sticker?.count == 1: self = .sticker(wire!.sticker!)
         case ("recall", _, _) where wire?.target != nil: self = .recall(target: wire!.target!)
         case ("read", _, let seq?): self = .read(seq)
         case ("file", _, _) where wire?.file != nil: self = .file(wire!.file!)
@@ -115,6 +120,10 @@ enum Content: Equatable {
 
     var poll: Poll? {
         if case .poll(let question, let options) = self { Poll(question: question, options: options) } else { nil }
+    }
+
+    var isSticker: Bool? {
+        if case .sticker = self { true } else { nil }
     }
 
     var quote: Quote? {
@@ -136,6 +145,7 @@ enum Content: Equatable {
         case .read, .react, .recall, .pin, .vote, .edit: ""
         case .poll(let question, _): "Bình chọn: \(question)"
         case .file(let file): file.name
+        case .sticker(let sticker): sticker
         case .unsupported: "Tin này cần phiên bản app mới hơn để xem"
         }
     }

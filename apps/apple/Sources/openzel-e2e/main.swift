@@ -539,6 +539,26 @@ await eventually("thu hoi thi bo nhac va dau da sua") {
     return gone?.recalled == true && gone?.remindAt == nil && gone?.edited == nil
 }
 
+// Sticker, link, gop anh.
+try await a.sendSticker("🐶", to: group)
+await eventually("B nhan sticker") {
+    let last = await chat(b, group.id)?.lines.last
+    return last?.sticker == true && last?.text == "🐶"
+}
+let stickerId = await chat(a, group.id)!.lines.last!.id
+try await a.edit(stickerId, text: "sua sticker", peer: group)
+check(await line(a, group.id, stickerId)?.text == "🐶", "khong sua duoc sticker")
+check(Content(decoding: Data(#"{"v":1,"type":"sticker","sticker":"dai qua"}"#.utf8)) == .unsupported,
+      "sticker sai bi bo qua")
+check(Timeline.links(in: "xem https://example.com/a?b=1 va file:///etc/hosts, ssh://may").map(\.url.absoluteString)
+    == ["https://example.com/a?b=1"], "chi nhan link web")
+func photo(_ id: String, _ seconds: Double, image: Bool = true) -> ChatLine {
+    let file = FileRef(id: id, key: Data(), sha256: Data(), name: image ? "a.jpg" : "a.pdf", size: 1)
+    return ChatLine(id: id, kind: .mine, text: "", date: Date(timeIntervalSince1970: 1_000_000 + seconds), file: file)
+}
+check(Timeline.albums([photo("1", 0), photo("2", 5), photo("3", 9, image: false), photo("4", 12), photo("5", 900)])
+    .map { $0.map(\.id) } == [["1", "2"], ["3"], ["4"], ["5"]], "gop anh lien nhau")
+
 // Ghim tin chung trong nhom, toi da 3.
 func pins(_ session: Session) async -> [String] { await chat(session, group.id)?.pinnedLines.map(\.text) ?? [] }
 try await b.pin(fromA.id, on: true, peer: group)

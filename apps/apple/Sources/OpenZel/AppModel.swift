@@ -176,7 +176,9 @@ final class AppModel {
     func forward(_ line: ChatLine, to peer: User) {
         perform { [self] in
             guard let session else { return }
-            if let file = line.file {
+            if line.sticker == true {
+                try await session.sendSticker(line.text, to: peer)
+            } else if let file = line.file {
                 uploading += 1
                 defer { uploading -= 1 }
                 try await session.sendFile(session.fileData(file), name: file.name, to: peer)
@@ -262,6 +264,17 @@ final class AppModel {
         }
     }
 
+    /// Chỉ ghi ra nơi người dùng chọn, không tự mở.
+    func save(_ file: FileRef) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = (file.name as NSString).lastPathComponent
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        perform { [self] in
+            guard let data = try await session?.fileData(file) else { return }
+            try data.write(to: url, options: .atomic)
+        }
+    }
+
     func sendVoice(_ data: Data, name: String, to peer: User) {
         perform { [self] in
             uploading += 1
@@ -270,17 +283,22 @@ final class AppModel {
         }
     }
 
-    func sendFile(_ url: URL, to peer: User) {
+    /// Gửi lần lượt để giữ đúng thứ tự đã chọn.
+    func sendFiles(_ urls: [URL], to peer: User) {
         perform { [self] in
-            let access = url.startAccessingSecurityScopedResource()
-            defer { if access { url.stopAccessingSecurityScopedResource() } }
-            // Xem kích thước trước, để không đọc cả file quá lớn vào bộ nhớ.
-            let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-            guard size <= maxFileSize else { throw APIError("file_too_large") }
-            uploading += 1
-            defer { uploading -= 1 }
-            try await session?.sendFile(Data(contentsOf: url), name: url.lastPathComponent, to: peer)
+            for url in urls { try await upload(url, to: peer) }
         }
+    }
+
+    private func upload(_ url: URL, to peer: User) async throws {
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        // Xem kích thước trước, để không đọc cả file quá lớn vào bộ nhớ.
+        let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        guard size <= maxFileSize else { throw APIError("file_too_large") }
+        uploading += 1
+        defer { uploading -= 1 }
+        try await session?.sendFile(Data(contentsOf: url), name: url.lastPathComponent, to: peer)
     }
 
     /// Gửi nhiều nhất 3 giây một lần trong lúc đang gõ.
