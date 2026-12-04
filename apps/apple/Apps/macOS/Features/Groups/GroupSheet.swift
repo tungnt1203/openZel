@@ -56,6 +56,8 @@ struct GroupSheet: View {
                     .fixedSize()
                 }
                 Button("Rời nhóm", role: .destructive) {
+                    guard confirmed("Rời nhóm?", "Bạn sẽ không nhận được tin mới của nhóm.", action: "Rời nhóm")
+                    else { return }
                     act { try await $0.removeMember(me, from: groupId) }
                     dismiss()
                 }
@@ -85,7 +87,14 @@ struct GroupSheet: View {
                 }
             }
             if removable {
-                Button("Xoá", role: .destructive) { act { try await $0.removeMember(member.id, from: groupId) } }
+                Button("Xoá", role: .destructive) {
+                    if confirmed(
+                        "Xoá \(member.display_name) khỏi nhóm?", "Người này không nhận được tin mới của nhóm.",
+                        action: "Xoá")
+                    {
+                        act { try await $0.removeMember(member.id, from: groupId) }
+                    }
+                }
             }
         }
     }

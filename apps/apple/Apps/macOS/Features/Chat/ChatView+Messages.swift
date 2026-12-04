@@ -39,21 +39,68 @@ extension ChatView {
                     Text(Timeline.time(date))
                         .font(.caption2).foregroundStyle(.secondary)
                 }
-                // Chỉ ghi ở tin mới nhất đã được xem.
-                if line.id == seenLine {
-                    Text("Đã xem").font(.caption2).foregroundStyle(.secondary)
-                } else if line.id == chat?.lines.last(where: { $0.kind == .mine && $0.seq != nil })?.id,
-                          chat?.isGroup == true, let seq = line.seq, let names = chat?.readers(of: seq), !names.isEmpty {
-                    Text("Đã xem: \(names.joined(separator: ", "))").font(.caption2).foregroundStyle(.secondary)
-                }
-                if let failed = line.failed {
-                    Text(AppModel.describe(APIError(failed))).font(.caption2).foregroundStyle(.red)
-                } else if line.kind == .mine && line.seq == nil {
-                    Text("Đang gửi").font(.caption2).foregroundStyle(.secondary)
-                }
+                status(line)
             }
             if line.kind != .mine { Spacer(minLength: 40) }
         }
+    }
+
+    /// Trạng thái gửi, chỉ ghi ở tin cần biết: tin lỗi, tin đang gửi, tin mới nhất của mình.
+    @ViewBuilder func status(_ line: ChatLine) -> some View {
+        let latest = line.id == chat?.lines.last(where: { $0.kind == .mine && $0.seq != nil })?.id
+        let readers = latest && chat?.isGroup == true ? line.seq.flatMap { chat?.readers(of: $0) } ?? [] : []
+        if let failed = line.failed {
+            HStack(spacing: 6) {
+                Label(AppModel.describe(APIError(failed)), systemImage: "exclamationmark.circle.fill")
+                    .foregroundStyle(.red)
+                // File và bình chọn phải tạo lại từ đầu.
+                if line.file == nil && line.poll == nil && chat?.left != true && !readOnly {
+                    Button("Gửi lại") { resend(line) }.buttonStyle(.link)
+                }
+            }
+            .font(.caption2)
+        } else if line.kind == .mine && line.seq == nil {
+            Label("Đang gửi", systemImage: "clock").font(.caption2).foregroundStyle(.secondary)
+        } else if line.id == seenLine {
+            Label("Đã xem", systemImage: "eye").font(.caption2).foregroundStyle(Theme.accent)
+        } else if !readers.isEmpty {
+            Label("Đã xem: \(readers.joined(separator: ", "))", systemImage: "eye")
+                .font(.caption2).foregroundStyle(Theme.accent)
+        } else if latest {
+            Label("Đã gửi", systemImage: "checkmark").font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
+    /// Tin lỗi là tin server đã từ chối hoặc chưa từng gửi, nên gửi lại không bị trùng.
+    func resend(_ line: ChatLine) {
+        let quoted = line.reply.flatMap { quote in chat?.lines.first { $0.id == quote.id } }
+        model.perform {
+            try await model.session?.deleteLine(line.id, peerId: peer.id)
+            if line.sticker == true {
+                try await model.session?.sendSticker(line.text, to: peer)
+            } else {
+                try await model.session?.send(line.text, to: peer, replyingTo: quoted)
+            }
+        }
+    }
+
+    /// Đầu hội thoại: đang nói chuyện với ai.
+    var intro: some View {
+        VStack(spacing: 8) {
+            Avatar(user: peer, size: 72)
+            Text(peer.display_name).font(.title3.bold())
+            if let members = chat?.members {
+                Text("\(members.count) thành viên").font(.caption).foregroundStyle(.secondary)
+            } else if let bio = model.profiles[peer.id]?.bio, !bio.isEmpty {
+                Text(bio).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            }
+            Label("Tin nhắn và file được mã hoá đầu cuối", systemImage: "lock.fill")
+                .font(.caption).foregroundStyle(.secondary)
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .background(Theme.panel, in: Capsule())
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 20)
     }
 
     @ViewBuilder func content(_ line: ChatLine, last: Bool) -> some View {
@@ -225,11 +272,13 @@ extension ChatView {
         }
         if sent && line.kind == .mine {
             Button("Thu hồi", role: .destructive) {
+                guard confirmed("Thu hồi tin này?", "Tin bị gỡ ở cả hai phía.", action: "Thu hồi") else { return }
                 model.perform { try await model.session?.recall(line.id, peer: peer) }
             }
         }
         if line.seq != nil || line.failed != nil {
             Button("Xoá ở máy này", role: .destructive) {
+                guard confirmed("Xoá tin ở máy này?", "Người khác vẫn còn tin này.", action: "Xoá") else { return }
                 model.perform { try await model.session?.deleteLine(line.id, peerId: peer.id) }
             }
         }

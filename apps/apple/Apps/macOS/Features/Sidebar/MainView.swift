@@ -8,9 +8,9 @@ struct MainView: View {
         get { model.tab }
         nonmutating set { model.tab = newValue }
     }
-    @State private var phone = ""
+    @State private var addingFriend = false
     @State private var query = ""
-    @State private var showingDevices = false
+    @State private var showingSettings = false
     @State private var creatingGroup = false
     @State private var editingProfile = false
     @State private var labelFilter: String?
@@ -20,10 +20,6 @@ struct MainView: View {
         return query.isEmpty ? chats : chats.filter {
             Chat.contains($0.peer.display_name, query) || !$0.matches(query).isEmpty
         }
-    }
-
-    private func matching(_ users: [User]) -> [User] {
-        query.isEmpty ? users : users.filter { Chat.contains($0.display_name, query) }
     }
 
     var body: some View {
@@ -50,9 +46,10 @@ struct MainView: View {
             }
         }
         .ignoresSafeArea(.container, edges: .top)
-        .sheet(isPresented: $showingDevices) { devicesSheet }
+        .sheet(isPresented: $showingSettings) { SettingsSheet(model: model) }
         .sheet(isPresented: $editingProfile) { EditProfileSheet(model: model) }
         .sheet(isPresented: $creatingGroup) { NewGroupSheet(model: model) }
+        .sheet(isPresented: $addingFriend) { AddFriendSheet(model: model) }
     }
 
     /// Ô tìm kiếm và danh sách hội thoại hoặc danh bạ.
@@ -71,25 +68,36 @@ struct MainView: View {
                 .padding(.horizontal, 8)
                 .frame(height: 30)
                 .background(Theme.field, in: RoundedRectangle(cornerRadius: 7))
-                IconButton(icon: "person.badge.plus", title: "Thêm bạn") { query = ""; tab = .contacts }
+                IconButton(icon: "person.badge.plus", title: "Thêm bạn") { addingFriend = true }
                 IconButton(icon: "person.2.badge.plus", title: "Tạo nhóm") { creatingGroup = true }
             }
             .padding(.horizontal, 10)
             .padding(.top, 14).padding(.bottom, 10)
             if tab == .messages, labelFilter != nil || model.chats.contains(where: { $0.label != nil }) {
-                Picker("Nhãn", selection: $labelFilter) {
-                    Text("Tất cả").tag(String?.none)
-                    ForEach(Chat.labels, id: \.self) { Text($0).tag(String?.some($0)) }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        chip("Tất cả", nil)
+                        // Chỉ hiện nhãn đang dùng.
+                        ForEach(Chat.labels.filter { label in
+                            labelFilter == label || model.chats.contains { $0.label == label }
+                        }, id: \.self) { chip($0, $0) }
+                    }
+                    .padding(.horizontal, 10)
                 }
-                .pickerStyle(.menu)
-                .padding(.horizontal, 10).padding(.bottom, 8)
+                .padding(.bottom, 8)
             }
             Divider()
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if tab == .messages { messages } else { contacts }
+                    if tab == .messages {
+                        messages
+                    } else {
+                        ContactsList(model: model, query: query) { addingFriend = true }
+                    }
                 }
                 .padding(.bottom, 8)
+                // Hai danh sách có id trùng nhau: dựng lại khi đổi, kẻo hiện nhầm dòng cũ.
+                .id(tab)
             }
             if let error = model.error {
                 Text(error).font(.caption).foregroundStyle(.red).padding(8)
@@ -97,6 +105,19 @@ struct MainView: View {
         }
         .frame(width: 300)
         .background(Theme.panel)
+    }
+
+    private func chip(_ title: String, _ label: String?) -> some View {
+        let on = labelFilter == label
+        return Button { labelFilter = label } label: {
+            Text(title)
+                .font(.caption.weight(on ? .semibold : .regular))
+                .foregroundStyle(on ? Theme.accent : .primary)
+                .padding(.horizontal, 10).padding(.vertical, 4)
+                .background(on ? Theme.selected : Theme.field, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 
     /// Cột biểu tượng bên trái.
@@ -128,8 +149,12 @@ struct MainView: View {
                 tab = .diary
             }
             Spacer()
-            railButton("gearshape.fill", "Thiết bị và quyền riêng tư") { showingDevices = true }
-            railButton("rectangle.portrait.and.arrow.right", "Đăng xuất") { model.logout() }
+            railButton("gearshape.fill", "Cài đặt") { showingSettings = true }
+            railButton("rectangle.portrait.and.arrow.right", "Đăng xuất") {
+                if confirmed("Đăng xuất?", "Bạn cần số điện thoại và mật khẩu để vào lại.", action: "Đăng xuất") {
+                    model.logout()
+                }
+            }
         }
         .padding(.top, 40).padding(.bottom, 12)
         .frame(width: 72)
@@ -196,65 +221,10 @@ struct MainView: View {
         }
     }
 
-    @ViewBuilder private var contacts: some View {
-        header("Thêm bạn")
-        VStack(spacing: 8) {
-            TextField("Số điện thoại", text: $phone, prompt: Text("Nhập số điện thoại rồi Enter"))
-                .labelsHidden()
-                .textFieldStyle(.roundedBorder)
-                .onSubmit {
-                    model.perform { model.selected = try await model.session?.find(phone: phone) }
-                }
-            AddByCode(model: model)
-            if let notice = model.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
-        }
-        .padding(.horizontal, 12)
-        userSection("Lời mời kết bạn", matching(model.friends.incoming))
-        userSection("Bạn bè (\(model.friends.friends.count))", matching(model.friends.friends))
-        userSection("Nhóm", matching(model.chats.filter { $0.isGroup && $0.left != true }.map(\.peer)))
-        userSection("Đã mời", matching(model.friends.outgoing))
-        userSection("Đã chặn", matching(model.blocked))
-    }
-
     private func header(_ title: String) -> some View {
         Text(title)
             .font(.caption.bold()).foregroundStyle(.secondary)
             .padding(.horizontal, 12).padding(.top, 14).padding(.bottom, 6)
-    }
-
-    private var devicesSheet: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Thiết bị đã đăng nhập").font(.headline)
-            ForEach(model.devices) { device in
-                HStack {
-                    Text(device.name.isEmpty ? "Thiết bị không tên" : device.name)
-                    Spacer()
-                    if device.current {
-                        Text("Máy này").foregroundStyle(.secondary)
-                    } else {
-                        Button("Gỡ", role: .destructive) {
-                            model.perform {
-                                try await model.session?.removeDevice(device.id)
-                                try await model.refresh()
-                            }
-                        }
-                    }
-                }
-            }
-            Toggle("Cho người khác biết khi tôi đã xem", isOn: $model.sendsReadReceipts)
-            if let me = model.session?.me, let shown = model.profiles[me.id]?.show_online {
-                Toggle("Cho bạn bè thấy tôi đang hoạt động", isOn: Binding(get: { shown }, set: { on in
-                    model.perform {
-                        try await model.session?.setShowOnline(on)
-                        try await model.loadProfiles()
-                    }
-                }))
-            }
-            PasswordForm(model: model)
-            Button("Đóng") { showingDevices = false }.frame(maxWidth: .infinity, alignment: .trailing)
-        }
-        .padding(20)
-        .frame(width: 380)
     }
 
     @ViewBuilder private func chatSection(_ title: String?, _ chats: [Chat]) -> some View {
@@ -336,22 +306,5 @@ struct MainView: View {
         if line.kind == .mine { return "Bạn: \(text)" }
         guard let sender = line.sender, let name = chat.name(of: sender) else { return text }
         return "\(name): \(text)"
-    }
-
-    private func userButton(_ user: User) -> some View {
-        SidebarRow(selected: model.selected?.id == user.id, action: { model.selected = user }) {
-            HStack(spacing: 12) {
-                Avatar(user: user, size: 40)
-                Text(user.display_name).lineLimit(1)
-                Spacer()
-            }
-        }
-    }
-
-    @ViewBuilder private func userSection(_ title: String, _ users: [User]) -> some View {
-        if !users.isEmpty {
-            header(title)
-            ForEach(users) { userButton($0) }
-        }
     }
 }

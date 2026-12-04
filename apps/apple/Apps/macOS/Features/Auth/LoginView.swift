@@ -8,6 +8,12 @@ struct LoginView: View {
     @State private var phone = ""
     @State private var password = ""
     @State private var name = ""
+    @State private var showingPassword = false
+
+    private var ready: Bool {
+        !model.busy && !phone.isEmpty && !password.isEmpty
+            && (!registering || password.count >= 8 && !name.trimmingCharacters(in: .whitespaces).isEmpty)
+    }
 
     var body: some View {
         VStack(spacing: 14) {
@@ -18,8 +24,26 @@ struct LoginView: View {
                 .font(.callout).foregroundStyle(.secondary)
             VStack(spacing: 10) {
                 field("phone") { TextField("Số điện thoại", text: $phone) }
-                field("lock") { SecureField("Mật khẩu", text: $password) }
-                if registering { field("person") { TextField("Tên hiển thị", text: $name) } }
+                field("lock") {
+                    HStack {
+                        if showingPassword {
+                            TextField("Mật khẩu", text: $password)
+                        } else {
+                            SecureField("Mật khẩu", text: $password)
+                        }
+                        Button { showingPassword.toggle() } label: {
+                            Image(systemName: showingPassword ? "eye.slash" : "eye").foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(showingPassword ? "Ẩn mật khẩu" : "Hiện mật khẩu")
+                    }
+                }
+                if registering {
+                    field("person") { TextField("Tên hiển thị", text: $name) }
+                    Text("Số bắt đầu bằng 0 được hiểu là số Việt Nam. Mật khẩu từ 8 ký tự.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
             .padding(.top, 8)
             if let error = model.error { Text(error).font(.callout).foregroundStyle(.red) }
@@ -31,14 +55,21 @@ struct LoginView: View {
             Button {
                 model.login(phone: phone, password: password, name: registering ? name : nil)
             } label: {
-                Text(registering ? "Đăng ký" : "Đăng nhập").bold().frame(maxWidth: .infinity)
+                HStack(spacing: 8) {
+                    if model.busy { ProgressView().controlSize(.small) }
+                    Text(registering ? "Đăng ký" : "Đăng nhập").bold()
+                }
+                .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .tint(Theme.accent)
             .keyboardShortcut(.defaultAction)
-            .disabled(model.busy || phone.isEmpty || password.isEmpty)
-            Button(registering ? "Đã có tài khoản" : "Tạo tài khoản") { registering.toggle() }
+            .disabled(!ready)
+            Button(registering ? "Đã có tài khoản" : "Tạo tài khoản") {
+                registering.toggle()
+                model.error = nil
+            }
                 .buttonStyle(.link)
         }
         .padding(32)

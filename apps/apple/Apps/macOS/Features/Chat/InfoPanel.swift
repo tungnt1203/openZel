@@ -52,10 +52,15 @@ struct InfoPanel: View {
                 if chat?.isGroup != true {
                     Divider()
                     if model.friends.friends.contains(where: { $0.id == peer.id }) {
-                        danger("person.badge.minus", "Huỷ kết bạn") { try await $0.removeFriend(peer.id) }
+                        danger(
+                            "person.badge.minus", "Huỷ kết bạn",
+                            "Hai bên không còn xem được Nhật ký và trạng thái của nhau."
+                        ) { try await $0.removeFriend(peer.id) }
                     }
                     if !model.blocked.contains(where: { $0.id == peer.id }) {
-                        danger("hand.raised", "Chặn") { try await $0.block(peer.id) }
+                        danger("hand.raised", "Chặn", "Hai bên không nhắn tin được cho nhau cho tới khi bạn bỏ chặn.") {
+                            try await $0.block(peer.id)
+                        }
                     }
                 }
             }
@@ -65,8 +70,12 @@ struct InfoPanel: View {
         .background(Theme.panel)
     }
 
-    private func danger(_ icon: String, _ title: String, _ work: @escaping (Session) async throws -> Void) -> some View {
-        SidebarRow(selected: false, action: { model.update(work) }) {
+    private func danger(
+        _ icon: String, _ title: String, _ warning: String, _ work: @escaping (Session) async throws -> Void
+    ) -> some View {
+        SidebarRow(selected: false, action: {
+            if confirmed("\(title) \(peer.display_name)?", warning, action: title) { model.update(work) }
+        }) {
             Label(title, systemImage: icon).foregroundStyle(.red)
         }
     }

@@ -53,7 +53,14 @@ struct ChatView: View {
                     Text("Người này đang ở mục tin nhắn chờ")
                     Spacer()
                     Button("Chấp nhận") { act { try await $0.accept(peer.id) } }
-                    Button("Chặn", role: .destructive) { act { try await $0.block(peer.id) } }
+                    Button("Chặn", role: .destructive) {
+                        if confirmed(
+                            "Chặn \(peer.display_name)?",
+                            "Hai bên không nhắn tin được cho nhau cho tới khi bạn bỏ chặn.", action: "Chặn")
+                        {
+                            act { try await $0.block(peer.id) }
+                        }
+                    }
                 }
                 .padding(8)
                 .background(.quaternary)
@@ -74,6 +81,8 @@ struct ChatView: View {
                 LazyVStack(spacing: 2) {
                     if (chat?.lines.count ?? 0) > shown {
                         Button("Xem tin cũ hơn") { shown += 50 }.buttonStyle(.link)
+                    } else {
+                        intro
                     }
                     let rows = Timeline.albums(Array((chat?.lines ?? []).suffix(shown)))
                     let lines = rows.flatMap { $0 }

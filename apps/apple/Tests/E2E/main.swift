@@ -703,6 +703,12 @@ do {
 try await a.changePassword(old: "mat-khau-thu", new: "mat-khau-moi")
 check((try? await a.friends()) != nil, "phien dang dung van con")
 
+// Danh ba xep theo ten goi, chu cai tieng Viet.
+let contactNames = ["Trần Văn Đức", "Lê Thị Dung", "Phạm Ánh", "Nguyễn An", "Võ Ân", "123"]
+let sorted = Contacts.grouped(contactNames.map { User(id: $0, display_name: $0) })
+check(sorted.map(\.id) == ["A", "Â", "D", "Đ", "#"], "nhom danh ba theo chu cai: \(sorted.map(\.id))")
+check(sorted.first?.users.map(\.display_name) == ["Nguyễn An", "Phạm Ánh"], "trong nhom xep theo ten goi")
+
 // Nhat ky va khoanh khac (khong ma hoa dau cuoi).
 try await a.createPost("bai dau tien", images: [jpegWithLocation()])
 let feed = try await b.posts()
