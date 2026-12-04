@@ -68,9 +68,11 @@ struct MainView: View {
     @State private var showingDevices = false
     @State private var creatingGroup = false
     @State private var editingProfile = false
+    @State private var labelFilter: String?
 
     private var found: [Chat] {
-        query.isEmpty ? model.chats : model.chats.filter {
+        let chats = labelFilter.map { label in model.chats.filter { $0.label == label } } ?? model.chats
+        return query.isEmpty ? chats : chats.filter {
             Chat.contains($0.peer.display_name, query) || !$0.matches(query).isEmpty
         }
     }
@@ -125,6 +127,14 @@ struct MainView: View {
             }
             .padding(.horizontal, 10)
             .padding(.top, 14).padding(.bottom, 10)
+            if tab == .messages, labelFilter != nil || model.chats.contains(where: { $0.label != nil }) {
+                Picker("Nhãn", selection: $labelFilter) {
+                    Text("Tất cả").tag(String?.none)
+                    ForEach(Chat.labels, id: \.self) { Text($0).tag(String?.some($0)) }
+                }
+                .pickerStyle(.menu)
+                .padding(.horizontal, 10).padding(.bottom, 8)
+            }
             Divider()
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
@@ -198,12 +208,35 @@ struct MainView: View {
     }
 
     @ViewBuilder private var messages: some View {
+        reminderList
         chatSection(nil, found.filter { !$0.pending })
         chatSection("Tin nhắn chờ", found.filter(\.pending))
         if found.isEmpty {
             Text(query.isEmpty ? "Chưa có hội thoại. Mở Danh bạ để bắt đầu." : "Không tìm thấy")
                 .foregroundStyle(.secondary)
                 .padding()
+        }
+    }
+
+    @ViewBuilder private var reminderList: some View {
+        let due = model.chats.flatMap { chat in chat.reminders(at: model.now).map { (chat, $0) } }
+        if !due.isEmpty {
+            header("Đến giờ nhắc")
+            ForEach(due, id: \.1.id) { chat, line in
+                HStack(spacing: 0) {
+                    SidebarRow(selected: false, action: { model.selected = chat.peer }) {
+                        Label {
+                            VStack(alignment: .leading) {
+                                Text(chat.peer.display_name).bold()
+                                Text(line.text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        } icon: { Image(systemName: "alarm").foregroundStyle(.orange) }
+                    }
+                    IconButton(icon: "checkmark", title: "Xong") {
+                        model.perform { try await model.session?.setReminder(nil, lineId: line.id, peerId: chat.id) }
+                    }
+                }
+            }
         }
     }
 
@@ -281,6 +314,16 @@ struct MainView: View {
                     Button(chat.muted == true ? "Bật thông báo" : "Tắt thông báo") {
                         model.perform { try await model.session?.setMuted(chat.muted != true, peerId: chat.id) }
                     }
+                    Menu("Phân loại") {
+                        ForEach(Chat.labels, id: \.self) { label in
+                            Button(chat.label == label ? "\(label)  ✓" : label) {
+                                model.perform { try await model.session?.setLabel(label, peerId: chat.id) }
+                            }
+                        }
+                        if chat.label != nil {
+                            Button("Bỏ nhãn") { model.perform { try await model.session?.setLabel(nil, peerId: chat.id) } }
+                        }
+                    }
                 }
             }
         }
@@ -302,10 +345,19 @@ struct MainView: View {
                     }
                 }
                 HStack(spacing: 4) {
+                    if let draft = chat.draft, query.isEmpty, model.selected?.id != chat.id {
+                        Text("Nháp:").font(.system(size: 13)).foregroundStyle(.red)
+                        Text(draft).font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(1)
+                    } else {
                     Text(preview(line, in: chat))
                         .font(.system(size: 13, weight: chat.unread == nil ? .regular : .semibold))
                         .foregroundStyle(chat.unread == nil ? .secondary : .primary).lineLimit(1)
+                    }
                     Spacer()
+                    if let label = chat.label {
+                        Text(label).font(.caption2).padding(.horizontal, 5)
+                            .background(Theme.field, in: Capsule())
+                    }
                     if chat.muted == true { Image(systemName: "bell.slash").font(.caption).foregroundStyle(.secondary) }
                     if let unread = chat.unread {
                         Text(unread > 99 ? "99+" : "\(unread)")
@@ -372,6 +424,12 @@ struct ChatView: View {
     let peer: User
     @State private var draft = ""
     @State private var showingNumber = false
+    @State private var editingId: String?
+    /// Chữ đang gõ trước khi bấm sửa, trả lại sau khi sửa xong.
+    @State private var savedDraft = ""
+    @State private var searching = false
+    @State private var search = ""
+    @State private var match = 0
     @State private var shown = 50
     @State private var pickingFile = false
     @State private var replyingId: String?
@@ -424,6 +482,7 @@ struct ChatView: View {
                 .background(Color.orange.opacity(0.25))
             }
             ScrollViewReader { proxy in
+            if searching { searchBar(proxy) }
             if let chat, !chat.pinnedLines.isEmpty { pinBar(chat, proxy) }
             ScrollView {
                 LazyVStack(spacing: 2) {
@@ -474,6 +533,16 @@ struct ChatView: View {
             if model.uploading > 0 {
                 ProgressView("Đang tải file lên…").controlSize(.small).padding(.horizontal, 12)
             }
+            if editingId != nil {
+                HStack {
+                    Label("Đang sửa tin", systemImage: "pencil").font(.caption.bold())
+                    Spacer()
+                    Button { stopEditing() } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.plain)
+                        .keyboardShortcut(.cancelAction)
+                }
+                .padding(.horizontal, 12).padding(.top, 6)
+            }
             if let replying {
                 HStack {
                     Image(systemName: "arrowshape.turn.up.left")
@@ -518,7 +587,12 @@ struct ChatView: View {
         }
         .background(Theme.panel)
         // Đổi hội thoại thì bỏ bản đang ghi.
-        .onDisappear { _ = recorder.stop(keep: false) }
+        .onAppear { draft = chat?.draft ?? "" }
+        .onDisappear {
+            _ = recorder.stop(keep: false)
+            let (text, id, session) = (editingId == nil ? draft : savedDraft, peer.id, model.session)
+            model.perform { try await session?.setDraft(text, peerId: id) }
+        }
         .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.item]) { result in
             if case .success(let url) = result { model.sendFile(url, to: peer) }
         }
@@ -551,6 +625,9 @@ struct ChatView: View {
             if chat?.isGroup != true { friendButtons.buttonStyle(.bordered) }
             if chat?.isGroup == true, chat?.left != true {
                 IconButton(icon: "person.2", title: "Thành viên") { showingGroup = true }
+            }
+            IconButton(icon: "magnifyingglass", title: "Tìm trong hội thoại", active: searching) {
+                (searching, search) = (!searching, "")
             }
             IconButton(icon: "photo.on.rectangle", title: "Ảnh & file") { showingMedia = true }
             IconButton(icon: "sidebar.right", title: "Thông tin hội thoại", active: showingInfo) { showingInfo.toggle() }
@@ -728,8 +805,13 @@ struct ChatView: View {
                     .italic(line.recalled == true)
                     .foregroundStyle(line.recalled == true ? .secondary : .primary)
                     .textSelection(.enabled)
-                if last, let date = line.date {
-                    Text(Timeline.time(date)).font(.caption2).foregroundStyle(.secondary)
+                if last || line.edited == true || line.remindAt != nil, let date = line.date {
+                    HStack(spacing: 4) {
+                        Text(Timeline.time(date))
+                        if line.edited == true { Text("· đã sửa") }
+                        if line.remindAt != nil { Image(systemName: "alarm") }
+                    }
+                    .font(.caption2).foregroundStyle(.secondary)
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
@@ -784,18 +866,48 @@ struct ChatView: View {
         return result
     }
 
+    private func jump(to line: ChatLine, _ proxy: ScrollViewProxy) {
+        // Tin cũ có thể chưa được nạp vào khung.
+        if let chat, let index = chat.lines.firstIndex(of: line) {
+            shown = max(shown, chat.lines.count - index)
+        }
+        DispatchQueue.main.async { proxy.scrollTo(line, anchor: .center) }
+    }
+
+    private func searchBar(_ proxy: ScrollViewProxy) -> some View {
+        // Mới nhất đứng đầu.
+        let found = search.isEmpty ? [] : Array((chat?.matches(search) ?? []).reversed())
+        func go(_ index: Int) {
+            guard !found.isEmpty else { return }
+            match = (index + found.count) % found.count
+            jump(to: found[match], proxy)
+        }
+        return HStack {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("Tìm trong hội thoại", text: $search)
+                .textFieldStyle(.plain)
+                .onSubmit { go(match + 1) }
+                .onChange(of: search) {
+                    match = 0
+                    if let first = chat?.matches(search).last, !search.isEmpty { jump(to: first, proxy) }
+                }
+            if !search.isEmpty {
+                Text(found.isEmpty ? "Không thấy" : "\(min(match, found.count - 1) + 1)/\(found.count)")
+                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            }
+            IconButton(icon: "chevron.up", title: "Tin cũ hơn") { go(match + 1) }
+            IconButton(icon: "chevron.down", title: "Tin mới hơn") { go(match - 1) }
+            IconButton(icon: "xmark", title: "Đóng tìm kiếm") { (searching, search) = (false, "") }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 4)
+    }
+
     private func pinBar(_ chat: Chat, _ proxy: ScrollViewProxy) -> some View {
         VStack(spacing: 4) {
             ForEach(chat.pinnedLines.reversed()) { line in
                 HStack {
                     Image(systemName: "pin.fill").foregroundStyle(.orange)
-                    Button {
-                        // Tin cũ có thể chưa được nạp vào khung.
-                        if let index = chat.lines.firstIndex(of: line) {
-                            shown = max(shown, chat.lines.count - index)
-                        }
-                        DispatchQueue.main.async { proxy.scrollTo(line, anchor: .center) }
-                    } label: {
+                    Button { jump(to: line, proxy) } label: {
                         Text(line.text).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                     }
@@ -867,6 +979,23 @@ struct ChatView: View {
                 NSPasteboard.general.setString(line.text, forType: .string)
             }
         }
+        if sent && line.kind == .mine && line.file == nil && line.poll == nil && chat?.pending == false && !isBlocked {
+            Button("Sửa tin") { startEditing(line) }
+        }
+        if line.seq != nil && line.recalled != true {
+            if line.remindAt != nil {
+                Button("Bỏ nhắc hẹn") { remind(nil, line) }
+            } else {
+                Menu("Nhắc tôi") {
+                    Button("Sau 15 phút") { remind(Date().addingTimeInterval(15 * 60), line) }
+                    Button("Sau 1 giờ") { remind(Date().addingTimeInterval(3600), line) }
+                    Button("8 giờ sáng mai") {
+                        let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
+                        remind(Calendar.current.date(bySettingHour: 8, minute: 0, second: 0, of: tomorrow), line)
+                    }
+                }
+            }
+        }
         if sent && line.kind == .mine {
             Button("Thu hồi", role: .destructive) {
                 model.perform { try await model.session?.recall(line.id, peer: peer) }
@@ -877,6 +1006,10 @@ struct ChatView: View {
                 model.perform { try await model.session?.deleteLine(line.id, peerId: peer.id) }
             }
         }
+    }
+
+    private func remind(_ date: Date?, _ line: ChatLine) {
+        model.perform { try await model.session?.setReminder(date, lineId: line.id, peerId: peer.id) }
     }
 
     private func react(_ emoji: String, _ line: ChatLine) {
@@ -902,10 +1035,28 @@ struct ChatView: View {
         }
     }
 
+    private func startEditing(_ line: ChatLine) {
+        if editingId == nil { savedDraft = draft }
+        replyingId = nil
+        editingId = line.id
+        draft = line.text
+        typingFocused = true
+    }
+
+    private func stopEditing() {
+        editingId = nil
+        draft = savedDraft
+    }
+
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         guard text.count <= 4000 else { model.error = "Tin dài quá 4000 ký tự"; return }
+        if let editing = editingId {
+            stopEditing()
+            model.perform { try await model.session?.edit(editing, text: text, peer: peer) }
+            return
+        }
         draft = ""
         let quoted = replying
         replyingId = nil

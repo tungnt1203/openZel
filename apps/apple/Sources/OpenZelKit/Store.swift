@@ -19,6 +19,9 @@ public struct ChatLine: Codable, Identifiable, Hashable {
     public var reactions: [String: String]?
     public var recalled: Bool?
     public var poll: Poll?
+    public var edited: Bool?
+    /// Giờ cần nhắc lại tin này, chỉ trên máy này.
+    public var remindAt: Date?
     /// Id người gửi; chỉ ghi trong nhóm.
     public var sender: String?
 }
@@ -60,6 +63,14 @@ public struct Chat: Codable, Identifiable, Hashable {
     /// Ghim và tắt thông báo chỉ áp dụng trên máy này.
     public var pinned: Bool?
     public var muted: Bool?
+    /// Chữ đang gõ dở và nhãn phân loại, chỉ trên máy này.
+    public var draft: String?
+    public var label: String?
+    public static let labels = ["Gia đình", "Công việc", "Bạn bè", "Trả lời sau"]
+    /// Các tin đã đến giờ nhắc.
+    public func reminders(at now: Date) -> [ChatLine] {
+        lines.filter { line in line.remindAt.map { $0 <= now } ?? false }
+    }
     /// Tin thật gần nhất, bỏ qua thông báo hệ thống.
     public var lastMessage: ChatLine? { lines.last { $0.kind != .notice } }
     public var lastActivity: Date { lines.last { $0.date != nil }?.date ?? .distantPast }

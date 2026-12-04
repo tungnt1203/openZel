@@ -38,6 +38,8 @@ enum Content: Equatable {
     case poll(question: String, options: [String])
     /// Chọn các mục của bình chọn `target`; rỗng là bỏ phiếu.
     case vote(target: String, choices: [Int])
+    /// Người gửi sửa chữ của tin `target` của chính mình.
+    case edit(target: String, text: String)
     /// Loại hoặc phiên bản do app mới hơn gửi.
     case unsupported
 
@@ -74,6 +76,7 @@ enum Content: Equatable {
         case .poll(let question, let options):
             wire = Wire(v: 1, type: "poll", question: question, options: options)
         case .vote(let target, let choices): wire = Wire(v: 1, type: "vote", target: target, choices: choices)
+        case .edit(let target, let text): wire = Wire(v: 1, type: "edit", text: text, target: target)
         case .unsupported: throw APIError("unsupported_content")
         }
         return try JSONEncoder().encode(wire)
@@ -98,6 +101,7 @@ enum Content: Equatable {
             self = .poll(question: wire!.question!, options: wire!.options!)
         case ("vote", _, _) where wire?.target != nil && wire?.choices != nil:
             self = .vote(target: wire!.target!, choices: wire!.choices!)
+        case ("edit", let text?, _) where wire?.target != nil: self = .edit(target: wire!.target!, text: text)
         case ("recall", _, _) where wire?.target != nil: self = .recall(target: wire!.target!)
         case ("read", _, let seq?): self = .read(seq)
         case ("file", _, _) where wire?.file != nil: self = .file(wire!.file!)
@@ -120,7 +124,7 @@ enum Content: Equatable {
     /// Sửa một tin đã có, không tạo dòng mới.
     var isControl: Bool {
         switch self {
-        case .react, .recall, .pin, .vote: true
+        case .react, .recall, .pin, .vote, .edit: true
         default: false
         }
     }
@@ -129,7 +133,7 @@ enum Content: Equatable {
     var display: String {
         switch self {
         case .text(let text), .reply(let text, _): text
-        case .read, .react, .recall, .pin, .vote: ""
+        case .read, .react, .recall, .pin, .vote, .edit: ""
         case .poll(let question, _): "Bình chọn: \(question)"
         case .file(let file): file.name
         case .unsupported: "Tin này cần phiên bản app mới hơn để xem"

@@ -70,15 +70,24 @@ enum Snapshot {
         try await me.sync()
         try await model.refresh()
         try await pause()
+        // Tin đã sửa, nhắc hẹn đến hạn, nhãn và bản nháp.
+        if let sent = await me.chats().first(where: { $0.id == lanUser.id })?.lines.first(where: { $0.kind == .mine }) {
+            try await me.edit(sent.id, text: "Chào Lan, gửi giúp mình tài liệu họp hôm qua với", peer: lanUser)
+            try await me.setReminder(Date(), lineId: sent.id, peerId: lanUser.id)
+        }
+        try await me.setLabel("Công việc", peerId: lanUser.id)
+        try await me.setDraft("Mai mình qua đón", peerId: minhUser.id)
+        model.now = Date()
         model.selected = lanUser
         try await save("chat", output)
+        let showInfo = UserDefaults.standard.object(forKey: "showInfo")
         UserDefaults.standard.set(true, forKey: "showInfo")
         // Dựng lại khung chat để cột mới được vẽ từ đầu.
         model.selected = nil
         try await Task.sleep(for: .milliseconds(300))
         model.selected = lanUser
         try await save("thong-tin", output)
-        UserDefaults.standard.removeObject(forKey: "showInfo")
+        UserDefaults.standard.set(showInfo, forKey: "showInfo")
         NSApp.appearance = NSAppearance(named: .darkAqua)
         try await save("toi", output)
         NSApp.appearance = nil
