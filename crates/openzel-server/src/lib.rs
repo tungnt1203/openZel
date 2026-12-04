@@ -49,6 +49,7 @@ struct App {
     new_strangers: Arc<Limiter>,
     invites: Arc<Limiter>,
     new_groups: Arc<Limiter>,
+    joins: Arc<Limiter>,
     avatar_uploads: Arc<Limiter>,
     hub: Arc<hub::Hub>,
     /// Dùng khi số không tồn tại, để thời gian trả lời không lộ điều đó.
@@ -77,6 +78,7 @@ pub fn router(db: PgPool) -> Router {
         new_strangers: Arc::new(Limiter::new(20, Duration::from_secs(24 * 60 * 60))),
         invites: Arc::new(Limiter::new(20, Duration::from_secs(24 * 60 * 60))),
         new_groups: Arc::new(Limiter::new(10, Duration::from_secs(24 * 60 * 60))),
+        joins: Arc::new(Limiter::new(30, Duration::from_secs(60 * 60))),
         avatar_uploads: Arc::new(Limiter::new(20, Duration::from_secs(60 * 60))),
         hub: Arc::default(),
         dummy_hash: hash_blocking("khong-phai-mat-khau-that").expect("argon2").into(),
@@ -92,6 +94,10 @@ pub fn router(db: PgPool) -> Router {
         .route("/v1/groups/{id}", put(groups::rename))
         .route("/v1/groups/{id}/members", post(groups::add))
         .route("/v1/groups/{id}/members/{user_id}", axum::routing::delete(groups::remove))
+        .route("/v1/groups/{id}/members/{user_id}/role", put(groups::set_role))
+        .route("/v1/groups/{id}/settings", put(groups::settings))
+        .route("/v1/groups/{id}/requests/{user_id}", post(groups::approve).delete(groups::reject))
+        .route("/v1/join", post(groups::join))
         .route("/v1/blocks", get(social::list_blocks))
         .route("/v1/blocks/{user_id}", put(social::block).delete(social::unblock))
         .route("/v1/profile", put(profile::update))

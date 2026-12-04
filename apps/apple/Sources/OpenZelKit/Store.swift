@@ -57,6 +57,14 @@ public struct Chat: Codable, Identifiable, Hashable {
     public func readers(of seq: Int) -> [String] {
         (members ?? []).filter { (reads?[$0.id] ?? 0) >= seq }.map(\.display_name)
     }
+    public var adminsOnly: Bool?
+    public var approval: Bool?
+    /// Chỉ trưởng và phó nhóm nhận được hai mục này.
+    public var linkCode: String?
+    public var requests: [JoinRequest]?
+    public func member(_ userId: String) -> GroupMember? { members?.first { $0.id == userId } }
+    /// Nhóm chỉ cho trưởng, phó gửi tin và mình không phải.
+    public func isReadOnly(for userId: String) -> Bool { adminsOnly == true && member(userId)?.manages != true }
     /// Mình không còn trong nhóm.
     public var left: Bool?
     public var isGroup: Bool { members != nil }

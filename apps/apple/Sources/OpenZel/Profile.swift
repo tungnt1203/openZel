@@ -43,7 +43,7 @@ struct MyCode: View {
     var body: some View {
         DisclosureGroup("Mã kết bạn của tôi") {
             VStack {
-                if let image = FriendCode.qrImage(for: userId) {
+                if let image = FriendCode.qrImage(of: FriendCode.text(for: userId)) {
                     Image(decorative: image, scale: 2).interpolation(.none).resizable().frame(width: 160, height: 160)
                 }
                 Button("Sao chép mã") {
@@ -90,11 +90,11 @@ struct AddByCode: View {
 
     var body: some View {
         HStack {
-            TextField("Mã kết bạn", text: $code, prompt: Text("Dán mã rồi Enter"))
+            TextField("Mã kết bạn hoặc link nhóm", text: $code, prompt: Text("Dán mã hoặc link nhóm"))
                 .labelsHidden()
                 .textFieldStyle(.roundedBorder)
                 .onSubmit {
-                    model.openFriend(code: FriendCode.userId(from: code))
+                    model.open(code: code)
                     code = ""
                 }
             Button { picking = true } label: { Image(systemName: "qrcode") }
@@ -104,7 +104,7 @@ struct AddByCode: View {
             guard case .success(let url) = result else { return }
             let access = url.startAccessingSecurityScopedResource()
             defer { if access { url.stopAccessingSecurityScopedResource() } }
-            model.openFriend(code: (try? Data(contentsOf: url)).flatMap(FriendCode.userId(inImage:)))
+            model.open(code: (try? Data(contentsOf: url)).flatMap { FriendCode.texts(inImage: $0).first } ?? "")
         }
     }
 }
