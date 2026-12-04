@@ -250,6 +250,7 @@ struct MainView: View {
                     model.perform { model.selected = try await model.session?.find(phone: phone) }
                 }
             AddByCode(model: model)
+            if let notice = model.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
         }
         .padding(.horizontal, 12)
         userSection("Lời mời kết bạn", matching(model.friends.incoming))
@@ -457,6 +458,7 @@ struct ChatView: View {
         return [Mentions.everyone] + members.filter { $0.id != model.session?.me.id }.map(\.display_name)
     }
     private var suggestions: [String] { Mentions.suggestions(for: draft, names: mentionNames) }
+    private var readOnly: Bool { chat?.isReadOnly(for: model.session?.me.id ?? "") == true }
     private var isBlocked: Bool { model.blocked.contains { $0.id == peer.id } }
 
     var body: some View {
@@ -565,6 +567,8 @@ struct ChatView: View {
             }
             if chat?.left == true {
                 Text("Bạn không còn trong nhóm này").foregroundStyle(.secondary).padding(8)
+            } else if readOnly {
+                Text("Chỉ trưởng và phó nhóm được gửi tin").foregroundStyle(.secondary).padding(8)
             }
             if let started = recorder.started {
                 HStack {
@@ -614,7 +618,7 @@ struct ChatView: View {
         // Kéo file từ Finder vào khung chat để gửi.
         .dropDestination(for: URL.self) { urls, _ in
             let files = urls.filter { $0.isFileURL && !$0.hasDirectoryPath }
-            guard chat?.left != true, !isBlocked, !files.isEmpty else { return false }
+            guard chat?.left != true, !readOnly, !isBlocked, !files.isEmpty else { return false }
             model.sendFiles(files, to: peer)
             return true
         }
@@ -712,7 +716,7 @@ struct ChatView: View {
             .padding(.horizontal, 14).padding(.vertical, 6)
         }
         .background(Theme.panel)
-        .disabled(chat?.left == true)
+        .disabled(chat?.left == true || readOnly)
     }
 
     @ViewBuilder private var safetySheet: some View {
@@ -1211,70 +1215,6 @@ struct NewGroupSheet: View {
         }
         .padding(20)
         .frame(width: 360)
-    }
-}
-
-/// Danh sách thành viên; quản trị đổi tên, thêm và xoá người.
-struct GroupSheet: View {
-    @Bindable var model: AppModel
-    let groupId: String
-    @Environment(\.dismiss) private var dismiss
-    @State private var name = ""
-
-    private var chat: Chat? { model.chats.first { $0.id == groupId } }
-
-    var body: some View {
-        let members = chat?.members ?? []
-        let me = model.session?.me.id ?? ""
-        let admin = members.contains { $0.id == me && $0.admin }
-        let others = model.friends.friends.filter { friend in !members.contains { $0.id == friend.id } }
-        VStack(alignment: .leading, spacing: 12) {
-            Text("\(chat?.peer.display_name ?? "") (\(members.count) người)").font(.headline)
-            if admin {
-                HStack {
-                    TextField("Tên mới", text: $name)
-                    Button("Đổi tên") { act { try await $0.renameGroup(groupId, to: name) } }
-                        .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-            }
-            List(members) { member in
-                HStack {
-                    Avatar(user: User(id: member.id, display_name: member.display_name), size: 24)
-                    Text(member.id == me ? "\(member.display_name) (bạn)" : member.display_name)
-                    if member.admin { Text("Quản trị").font(.caption).foregroundStyle(.secondary) }
-                    Spacer()
-                    if admin && member.id != me {
-                        Button("Xoá", role: .destructive) { act { try await $0.removeMember(member.id, from: groupId) } }
-                    }
-                }
-            }
-            .frame(height: 220)
-            HStack {
-                if admin && !others.isEmpty {
-                    Menu("Thêm bạn bè") {
-                        ForEach(others) { user in
-                            Button(user.display_name) { act { try await $0.addMember(user.id, to: groupId) } }
-                        }
-                    }
-                    .fixedSize()
-                }
-                Button("Rời nhóm", role: .destructive) {
-                    act { try await $0.removeMember(me, from: groupId) }
-                    dismiss()
-                }
-                Spacer()
-                Button("Đóng") { dismiss() }
-            }
-            if let error = model.error { Text(error).font(.caption).foregroundStyle(.red) }
-        }
-        .padding(20)
-        .frame(width: 400)
-    }
-
-    private func act(_ work: @escaping (Session) async throws -> Void) {
-        model.perform {
-            if let session = model.session { try await work(session) }
-        }
     }
 }
 

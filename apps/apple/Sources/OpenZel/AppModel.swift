@@ -93,6 +93,7 @@ final class AppModel {
             "image_metadata": "Không xoá được thông tin trong ảnh nên chưa gửi",
             "invalid_group_name": "Tên nhóm cần 1 đến 50 ký tự",
             "invalid_members": "Nhóm cần từ 2 đến 50 người",
+            "admins_only": "Nhóm này chỉ trưởng và phó nhóm được gửi tin",
             "invalid_poll": "Bình chọn cần câu hỏi và 2 đến 10 lựa chọn",
             "wrong_password": "Mật khẩu hiện tại không đúng",
             "bad_code": "Không đọc được mã kết bạn",
@@ -253,10 +254,23 @@ final class AppModel {
         }
     }
 
-    /// Mở người có mã này để kết bạn hoặc nhắn tin.
-    func openFriend(code userId: String?) {
+    /// Thông báo ngắn sau khi dùng link nhóm.
+    var notice: String?
+
+    /// Mã kết bạn thì mở người đó; link nhóm thì xin vào nhóm.
+    func open(code text: String) {
         perform { [self] in
-            guard let userId, userId != session?.me.id,
+            notice = nil
+            if let code = FriendCode.groupCode(from: text), let session {
+                let joined = try await session.joinGroup(code: code)
+                if joined.pending {
+                    notice = "Đã xin vào \(joined.name), chờ duyệt"
+                } else {
+                    selected = User(id: joined.group_id, display_name: joined.name)
+                }
+                return
+            }
+            guard let userId = FriendCode.userId(from: text), userId != session?.me.id,
                   let profile = try await session?.profiles([userId]).first
             else { throw APIError("bad_code") }
             profiles[userId] = profile
@@ -363,6 +377,7 @@ final class AppModel {
         avatarVersions = [:]
         typing = [:]
         reminded = []
+        notice = nil
         selected = nil
         updateBadge()
     }

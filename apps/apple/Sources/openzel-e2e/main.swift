@@ -559,6 +559,39 @@ func photo(_ id: String, _ seconds: Double, image: Bool = true) -> ChatLine {
 check(Timeline.albums([photo("1", 0), photo("2", 5), photo("3", 9, image: false), photo("4", 12), photo("5", 900)])
     .map { $0.map(\.id) } == [["1", "2"], ["3"], ["4"], ["5"]], "gop anh lien nhau")
 
+// Pho nhom, link vao nhom, duyet, chi truong pho duoc gui.
+try await a.setDeputy(true, userId: bUser.id, in: group.id)
+await eventually("B thanh pho nhom") { await chat(b, group.id)?.member(bUser.id)?.deputy == true }
+try await a.setGroupSettings(group.id, link: true)
+let linkCode = await chat(a, group.id)!.linkCode!
+check(FriendCode.groupCode(from: FriendCode.groupText(for: linkCode)) == linkCode
+    && FriendCode.userId(from: FriendCode.groupText(for: linkCode)) == nil, "link nhom khac ma ket ban")
+let phoneStranger = newPhone()
+try await Session.register(server: server, phone: phoneStranger, password: "mat-khau-thu", name: "La")
+let stranger = try await signIn(phoneStranger, "stranger")
+let asked = try await stranger.joinGroup(code: linkCode)
+check(asked.pending, "xin vao thi cho duyet")
+check(await chat(stranger, group.id) == nil, "chua duyet thi chua thay nhom")
+await eventually("pho nhom thay yeu cau") { await chat(b, group.id)?.requests?.map(\.id) == [stranger.me.id] }
+try await b.approve(stranger.me.id, in: group.id)
+await eventually("duoc duyet thi thay nhom") { await chat(stranger, group.id)?.members?.count ?? 0 > 1 }
+try await a.send("chao nguoi moi", to: group)
+await eventually("nguoi moi doc duoc tin") { await texts(stranger, group.id).last == "chao nguoi moi" }
+try await a.setGroupSettings(group.id, adminsOnly: true)
+await eventually("nguoi moi biet khong duoc gui") {
+    await chat(stranger, group.id)?.isReadOnly(for: stranger.me.id) == true
+}
+try await stranger.send("khong duoc gui", to: group)
+check(await chat(stranger, group.id)?.lines.last?.failed == "admins_only", "thanh vien thuong bi chan gui")
+try await b.send("pho nhom gui duoc", to: group)
+await eventually("pho nhom van gui duoc") { await texts(stranger, group.id).last == "pho nhom gui duoc" }
+try await a.setGroupSettings(group.id, adminsOnly: false, link: false)
+try await b.removeMember(stranger.me.id, from: group.id)
+await eventually("pho nhom xoa duoc thanh vien thuong") { await chat(stranger, group.id)?.left == true }
+try await a.sync()
+try await a.send("sau khi xoa nguoi la", to: group)
+await eventually("nhom van gui nhan binh thuong") { await texts(b, group.id).last == "sau khi xoa nguoi la" }
+
 // Ghim tin chung trong nhom, toi da 3.
 func pins(_ session: Session) async -> [String] { await chat(session, group.id)?.pinnedLines.map(\.text) ?? [] }
 try await b.pin(fromA.id, on: true, peer: group)
@@ -657,9 +690,9 @@ check(Timeline.lastSeen(Date(timeIntervalSinceNow: -30)) == "Vừa truy cập"
 
 let qr = NSMutableData()
 let qrOutput = CGImageDestinationCreateWithData(qr, UTType.png.identifier as CFString, 1, nil)!
-CGImageDestinationAddImage(qrOutput, FriendCode.qrImage(for: a.me.id)!, nil)
+CGImageDestinationAddImage(qrOutput, FriendCode.qrImage(of: FriendCode.text(for: a.me.id))!, nil)
 CGImageDestinationFinalize(qrOutput)
-check(FriendCode.userId(inImage: qr as Data) == a.me.id, "doc lai ma QR")
+check(FriendCode.texts(inImage: qr as Data).first.flatMap(FriendCode.userId(from:)) == a.me.id, "doc lai ma QR")
 check(FriendCode.userId(from: " openzel:user:\(a.me.id) ") == a.me.id
     && FriendCode.userId(from: "openzel:user:../x") == nil, "chi nhan ma dung dang")
 

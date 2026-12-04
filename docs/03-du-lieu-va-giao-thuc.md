@@ -188,3 +188,12 @@ Mở WebSocket trước và giữ tạm tin đến, sau đó gọi GET /conversa
 
 ## Giới hạn
 Văn bản tối đa 4000 ký tự (app kiểm tra), server giới hạn bản mã 32 KB. Giới hạn tần suất cho đăng nhập, đăng ký, gửi tin và lấy KeyPackage. Nhắn người lạ tối đa 20 người mới mỗi ngày và 5 tin khi chưa được chấp nhận. Lời mời kết bạn tối đa 20 mỗi ngày.
+
+## Quyền trong nhóm
+- Trưởng nhóm (`admin`): mọi quyền. Phó nhóm (`deputy`): đổi tên, thêm bạn bè, xoá thành viên thường, duyệt. Trưởng nhóm rời thì phó lên thay
+- `PUT /groups/{id}/members/{user_id}/role` `{deputy}`: chỉ trưởng nhóm
+- `PUT /groups/{id}/settings` `{admins_only?, link?, new_link?, approval?}`: chỉ trưởng nhóm. Link mặc định tắt; vừa bật link thì `approval` cũng bật
+- `POST /join` `{code}`: vào hoặc xin vào bằng link (`openzel:group:<code>`). Mã sai, link tắt, trưởng nhóm đã chặn đều trả `not_found`. Tối đa 30 lần mỗi giờ, 100 yêu cầu chờ mỗi nhóm
+- `POST, DELETE /groups/{id}/requests/{user_id}`: trưởng hoặc phó duyệt, từ chối
+- `admins_only`: server từ chối mọi tin `application` của thành viên thường, kể cả cảm xúc và bình chọn vì server không đọc được nội dung
+- Người bị xoá vẫn xin vào lại được bằng link; đổi link hoặc bật duyệt để chặn

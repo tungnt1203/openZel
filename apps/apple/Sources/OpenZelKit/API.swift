@@ -20,7 +20,22 @@ public struct FriendList: Codable {
 public struct GroupMember: Codable, Hashable, Identifiable {
     public let id: String
     public let display_name: String
+    /// Trưởng nhóm.
     public let admin: Bool
+    /// Dữ liệu cũ trên máy không có.
+    public let deputy: Bool?
+    public var manages: Bool { admin || deputy == true }
+}
+
+public struct JoinRequest: Codable, Hashable, Identifiable {
+    public let id: String
+    public let display_name: String
+}
+
+public struct Joined: Codable {
+    public let group_id: String
+    public let name: String
+    public let pending: Bool
 }
 
 public struct Profile: Codable, Hashable, Sendable {
@@ -45,6 +60,10 @@ struct RemoteGroup: Codable {
     let last_seq: Int
     let members: [GroupMember]
     let device_keys: [Data]
+    let admins_only: Bool
+    let approval: Bool
+    let link_code: String?
+    let requests: [JoinRequest]
 }
 
 struct LoginResponse: Codable { let token: String; let user: User }

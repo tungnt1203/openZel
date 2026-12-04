@@ -530,7 +530,7 @@ async fn groups_enforce_membership_and_removed_members_lose_access() {
     // Quản trị rời thì người còn lại lên thay.
     assert_eq!(http(&s, &a, "DELETE", &format!("{members}/{}", a.id), Value::Null).await.0, 204);
     let (_, list) = http(&s, &b, "GET", "/v1/groups", Value::Null).await;
-    assert_eq!(list[0]["members"], json!([{"id": b.id, "display_name": "An", "admin": true}]));
+    assert_eq!(list[0]["members"], json!([{"id": b.id, "display_name": "An", "admin": true, "deputy": false}]));
 
     // Thêm lại C bằng commit kèm welcome: C đọc được tin gửi trước khi mình kết nối.
     assert_eq!(http(&s, &b, "POST", &format!("/v1/friends/{}", c.id), Value::Null).await.0, 200);
@@ -561,4 +561,75 @@ async fn groups_enforce_membership_and_removed_members_lose_access() {
     c.device.discard_group(group.clone()).unwrap();
     c.device.join(unb64(&list[2]["ciphertext"])).unwrap();
     assert_eq!(read(&c, &group, &list[3]), "C chua online");
+}
+
+#[tokio::test]
+async fn deputies_links_and_approval_follow_permissions() {
+    let s = server().await;
+    let (a, b, c, d) = (client(&s).await, client(&s).await, client(&s).await, client(&s).await);
+    befriend(&s, &a, &b).await;
+    befriend(&s, &a, &c).await;
+    let body = json!({"name": "N", "members": [b.id, c.id]});
+    let (_, created) = http(&s, &a, "POST", "/v1/groups", body).await;
+    let group = created["id"].as_str().unwrap().to_string();
+    let base = format!("/v1/groups/{group}");
+    let settings = format!("{base}/settings");
+    let role = |user: &str| format!("{base}/members/{user}/role");
+    let member = |user: &str| format!("{base}/members/{user}");
+    let find = |list: Value| list.as_array().unwrap().iter().find(|g| g["id"] == group.as_str()).cloned().unwrap();
+
+    // Chỉ trưởng nhóm cử phó và đổi cài đặt.
+    assert_eq!(http(&s, &b, "PUT", &role(&c.id), json!({"deputy": true})).await.0, 403);
+    assert_eq!(http(&s, &b, "PUT", &settings, json!({"link": true})).await.0, 403);
+    assert_eq!(http(&s, &a, "PUT", &role(&b.id), json!({"deputy": true})).await.0, 204);
+    assert_eq!(http(&s, &b, "PUT", &settings, json!({"link": true})).await.0, 403);
+    // Phó nhóm không xoá được trưởng nhóm.
+    assert_eq!(http(&s, &b, "DELETE", &member(&a.id), Value::Null).await.0, 403);
+
+    // Link mặc định tắt; bật lên thì duyệt cũng bật, và thành viên thường không thấy mã.
+    let g = find(http(&s, &a, "GET", "/v1/groups", Value::Null).await.1);
+    assert_eq!(g["link_code"], Value::Null);
+    assert_eq!(http(&s, &a, "PUT", &settings, json!({"approval": false})).await.0, 204);
+    assert_eq!(http(&s, &a, "PUT", &settings, json!({"link": true})).await.0, 204);
+    let g = find(http(&s, &a, "GET", "/v1/groups", Value::Null).await.1);
+    let code = g["link_code"].as_str().unwrap().to_string();
+    assert_eq!(g["approval"], true);
+    assert_eq!(find(http(&s, &c, "GET", "/v1/groups", Value::Null).await.1)["link_code"], Value::Null);
+
+    // Người lạ xin vào: chờ duyệt, chưa thấy gì.
+    let (status, joined) = http(&s, &d, "POST", "/v1/join", json!({"code": code})).await;
+    assert_eq!((status, joined["pending"].as_bool()), (200, Some(true)), "{joined}");
+    assert_eq!(http(&s, &d, "GET", "/v1/groups", Value::Null).await.1, json!([]));
+    let request = format!("{base}/requests/{}", d.id);
+    assert_eq!(http(&s, &c, "POST", &request, Value::Null).await.0, 403);
+    assert_eq!(find(http(&s, &c, "GET", "/v1/groups", Value::Null).await.1)["requests"], json!([]));
+    assert_eq!(find(http(&s, &b, "GET", "/v1/groups", Value::Null).await.1)["requests"][0]["id"], d.id.as_str());
+    assert_eq!(http(&s, &b, "POST", &request, Value::Null).await.0, 204);
+    assert_eq!(find(http(&s, &d, "GET", "/v1/groups", Value::Null).await.1)["id"], group.as_str());
+    assert_eq!(http(&s, &b, "POST", &request, Value::Null).await.0, 404);
+
+    // Đổi mã thì link cũ hết dùng; tắt link cũng vậy.
+    assert_eq!(http(&s, &b, "DELETE", &member(&d.id), Value::Null).await.0, 204);
+    assert_eq!(http(&s, &a, "PUT", &settings, json!({"new_link": true})).await.0, 204);
+    assert_eq!(http(&s, &d, "POST", "/v1/join", json!({"code": code})).await.0, 404);
+    let g = find(http(&s, &a, "GET", "/v1/groups", Value::Null).await.1);
+    let fresh = g["link_code"].as_str().unwrap().to_string();
+    // Trưởng nhóm đã chặn thì không vào được.
+    http(&s, &a, "PUT", &format!("/v1/blocks/{}", d.id), Value::Null).await;
+    assert_eq!(http(&s, &d, "POST", "/v1/join", json!({"code": fresh})).await.0, 404);
+    assert_eq!(http(&s, &a, "PUT", &settings, json!({"link": false})).await.0, 204);
+    assert_eq!(http(&s, &d, "POST", "/v1/join", json!({"code": fresh})).await.0, 404);
+
+    // Chỉ trưởng, phó được gửi tin.
+    assert_eq!(http(&s, &a, "PUT", &settings, json!({"admins_only": true})).await.0, 204);
+    let mut wc = connect(&s, &c).await;
+    let frame = json!({"type": "send", "to": group, "client_msg_id": Uuid::new_v4(), "kind": "application",
+                       "epoch": 1, "ciphertext": b64(b"x"), "group_info": null});
+    assert_eq!(send(&mut wc, &frame).await["code"], "admins_only");
+
+    // Trưởng nhóm rời thì phó lên thay.
+    assert_eq!(http(&s, &a, "DELETE", &member(&a.id), Value::Null).await.0, 204);
+    let g = find(http(&s, &b, "GET", "/v1/groups", Value::Null).await.1);
+    let new_admin = g["members"].as_array().unwrap().iter().find(|m| m["admin"] == true).unwrap();
+    assert_eq!((new_admin["id"].as_str(), new_admin["deputy"].as_bool()), (Some(b.id.as_str()), Some(false)));
 }

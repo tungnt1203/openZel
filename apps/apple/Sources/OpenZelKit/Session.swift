@@ -368,14 +368,51 @@ public final class Session: @unchecked Sendable {
 
     public func addMember(_ userId: String, to groupId: String) async throws {
         _ = try await api.request("POST", "/v1/groups/\(groupId)/members", body: ["user_id": userId])
-        // Thêm luôn vào nhóm mã hoá, để họ đọc được tin gửi trong lúc đang offline.
-        // Không được thì máy của họ vẫn tự vào khi kết nối.
+        await bringIn(userId, to: groupId)
+    }
+
+    /// Thêm luôn vào nhóm mã hoá, để họ đọc được tin gửi trong lúc đang offline.
+    /// Không được thì máy của họ vẫn tự vào khi kết nối.
+    private func bringIn(_ userId: String, to groupId: String) async {
         do {
             try await queue.run { [self] in
                 try await syncLocked()
                 try await invite(userId, to: groupId)
             }
         } catch { print("invite \(groupId): \(error)") }
+    }
+
+    public func setDeputy(_ on: Bool, userId: String, in groupId: String) async throws {
+        _ = try await api.request("PUT", "/v1/groups/\(groupId)/members/\(userId)/role", body: ["deputy": on])
+        try await sync()
+    }
+
+    /// Chỉ trưởng nhóm. `nil` là giữ nguyên.
+    public func setGroupSettings(
+        _ groupId: String, adminsOnly: Bool? = nil, link: Bool? = nil, newLink: Bool = false, approval: Bool? = nil
+    ) async throws {
+        struct Settings: Encodable { let admins_only: Bool?; let link: Bool?; let new_link: Bool; let approval: Bool? }
+        _ = try await api.request(
+            "PUT", "/v1/groups/\(groupId)/settings",
+            body: Settings(admins_only: adminsOnly, link: link, new_link: newLink, approval: approval))
+        try await sync()
+    }
+
+    /// Vào nhóm bằng mã trong link. `pending` là đang chờ duyệt.
+    public func joinGroup(code: String) async throws -> Joined {
+        let joined: Joined = try await api.post("/v1/join", body: ["code": code])
+        try await sync()
+        return joined
+    }
+
+    public func approve(_ userId: String, in groupId: String) async throws {
+        _ = try await api.request("POST", "/v1/groups/\(groupId)/requests/\(userId)")
+        await bringIn(userId, to: groupId)
+    }
+
+    public func reject(_ userId: String, in groupId: String) async throws {
+        _ = try await api.request("DELETE", "/v1/groups/\(groupId)/requests/\(userId)")
+        try await sync()
     }
 
     private func invite(_ userId: String, to chatId: String) async throws {
@@ -428,6 +465,10 @@ public final class Session: @unchecked Sendable {
             chat.peer = User(id: group.id, display_name: group.name)
             chat.conversationId = group.id
             chat.members = group.members
+            chat.adminsOnly = group.admins_only
+            chat.approval = group.approval
+            chat.linkCode = group.link_code
+            chat.requests = group.requests
             chat.left = nil
             data.chats[group.id] = chat
             guard let old else { continue }

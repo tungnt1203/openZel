@@ -8,7 +8,8 @@ use axum::{
 };
 use base64::{prelude::BASE64_STANDARD, Engine};
 use openzel_protocol::{
-    Group, GroupMember, GroupName, Message, MessageKind, NewGroup, NewMember, ServerFrame,
+    Group, GroupMember, GroupName, GroupSettings, JoinCode, JoinRequest, Joined, Message, MessageKind,
+    NewGroup, NewMember, Role, ServerFrame,
 };
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
@@ -43,21 +44,64 @@ async fn friends(db: &mut PgConnection, a: Uuid, b: Uuid) -> Result<bool, sqlx::
     .await
 }
 
+/// Quyền của một thành viên.
+#[derive(Clone, Copy)]
+struct Rank {
+    admin: bool,
+    deputy: bool,
+}
+
+impl Rank {
+    /// Trưởng hoặc phó nhóm.
+    fn manages(self) -> bool {
+        self.admin || self.deputy
+    }
+}
+
 /// Khoá dòng nhóm, để đổi thành viên và gửi tin được xử lý lần lượt.
-/// Trả về `admin` của người gọi; người ngoài nhận 404.
-async fn lock(app: &App, id: Uuid, me: Uuid) -> Result<(Transaction<'static, Postgres>, bool), ApiError> {
+/// Trả về quyền của người gọi; người ngoài nhận 404.
+async fn lock(app: &App, id: Uuid, me: Uuid) -> Result<(Transaction<'static, Postgres>, Rank), ApiError> {
     let mut tx = app.db.begin().await?;
     sqlx::query("SELECT 1 FROM conversations WHERE id = $1 FOR UPDATE")
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    let admin: Option<bool> =
-        sqlx::query_scalar("SELECT admin FROM group_members WHERE conversation_id = $1 AND user_id = $2")
-            .bind(id)
-            .bind(me)
-            .fetch_optional(&mut *tx)
-            .await?;
-    Ok((tx, admin.ok_or(NOT_FOUND)?))
+    let (admin, deputy) = rank(&mut tx, id, me).await?.ok_or(NOT_FOUND)?;
+    Ok((tx, Rank { admin, deputy }))
+}
+
+async fn rank(db: &mut PgConnection, id: Uuid, user: Uuid) -> Result<Option<(bool, bool)>, sqlx::Error> {
+    sqlx::query_as("SELECT admin, deputy FROM group_members WHERE conversation_id = $1 AND user_id = $2")
+        .bind(id)
+        .bind(user)
+        .fetch_optional(db)
+        .await
+}
+
+/// Thêm một người, kiểm tra giới hạn số thành viên. Gọi khi đã khoá dòng nhóm.
+async fn insert_member(tx: &mut PgConnection, id: Uuid, user: Uuid) -> Result<(), ApiError> {
+    sqlx::query(
+        "INSERT INTO group_members (conversation_id, user_id, joined_seq)
+         SELECT $1, $2, last_seq FROM conversations WHERE id = $1
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(id)
+    .bind(user)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM join_requests WHERE conversation_id = $1 AND user_id = $2")
+        .bind(id)
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM group_members WHERE conversation_id = $1")
+        .bind(id)
+        .fetch_one(tx)
+        .await?;
+    if count > MAX_MEMBERS as i64 {
+        return Err(invalid("invalid_members"));
+    }
+    Ok(())
 }
 
 pub(crate) async fn create(
@@ -109,8 +153,9 @@ pub(crate) async fn create(
 }
 
 pub(crate) async fn list(State(app): State<App>, session: Session) -> Result<Json<Vec<Group>>, ApiError> {
-    let groups: Vec<(Uuid, String, i64)> = sqlx::query_as(
-        "SELECT c.id, c.name, c.last_seq FROM conversations c
+    let groups: Vec<(Uuid, String, i64, bool, bool, Option<Uuid>, bool)> = sqlx::query_as(
+        "SELECT c.id, c.name, c.last_seq, c.admins_only, c.approval, c.link_code, m.admin OR m.deputy
+         FROM conversations c
          JOIN group_members m ON m.conversation_id = c.id
          WHERE m.user_id = $1 ORDER BY c.id",
     )
@@ -118,9 +163,17 @@ pub(crate) async fn list(State(app): State<App>, session: Session) -> Result<Jso
     .fetch_all(&app.db)
     .await?;
     let mut result = Vec::with_capacity(groups.len());
-    for (id, name, last_seq) in groups {
-        let members: Vec<(Uuid, String, bool)> = sqlx::query_as(
-            "SELECT u.id, u.display_name, m.admin FROM group_members m JOIN users u ON u.id = m.user_id
+    for (id, name, last_seq, admins_only, approval, link_code, manages) in groups {
+        let requests: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT u.id, u.display_name FROM join_requests r JOIN users u ON u.id = r.user_id
+             WHERE r.conversation_id = $1 AND $2 ORDER BY r.created_at, u.id",
+        )
+        .bind(id)
+        .bind(manages)
+        .fetch_all(&app.db)
+        .await?;
+        let members: Vec<(Uuid, String, bool, bool)> = sqlx::query_as(
+            "SELECT u.id, u.display_name, m.admin, m.deputy FROM group_members m JOIN users u ON u.id = m.user_id
              WHERE m.conversation_id = $1 ORDER BY m.joined_at, u.id",
         )
         .bind(id)
@@ -140,9 +193,13 @@ pub(crate) async fn list(State(app): State<App>, session: Session) -> Result<Jso
             last_seq,
             members: members
                 .into_iter()
-                .map(|(id, display_name, admin)| GroupMember { id, display_name, admin })
+                .map(|(id, display_name, admin, deputy)| GroupMember { id, display_name, admin, deputy })
                 .collect(),
             device_keys: keys.iter().map(|k| BASE64_STANDARD.encode(k)).collect(),
+            admins_only,
+            approval,
+            link_code: link_code.filter(|_| manages),
+            requests: requests.into_iter().map(|(id, display_name)| JoinRequest { id, display_name }).collect(),
         });
     }
     Ok(Json(result))
@@ -155,8 +212,8 @@ pub(crate) async fn rename(
     Json(req): Json<GroupName>,
 ) -> Result<StatusCode, ApiError> {
     let name = valid_name(&req.name)?;
-    let (mut tx, admin) = lock(&app, id, session.user_id).await?;
-    if !admin {
+    let (mut tx, rank) = lock(&app, id, session.user_id).await?;
+    if !rank.manages() {
         return Err(NOT_ALLOWED);
     }
     sqlx::query("UPDATE conversations SET name = $2 WHERE id = $1")
@@ -169,47 +226,35 @@ pub(crate) async fn rename(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Chỉ quản trị được thêm, và chỉ thêm bạn bè của mình.
+/// Trưởng và phó nhóm được thêm, và chỉ thêm bạn bè của mình.
 pub(crate) async fn add(
     State(app): State<App>,
     session: Session,
     Path(id): Path<Uuid>,
     Json(req): Json<NewMember>,
 ) -> Result<StatusCode, ApiError> {
-    let (mut tx, admin) = lock(&app, id, session.user_id).await?;
-    if !admin || !friends(&mut tx, session.user_id, req.user_id).await? {
+    let (mut tx, rank) = lock(&app, id, session.user_id).await?;
+    if !rank.manages() || !friends(&mut tx, session.user_id, req.user_id).await? {
         return Err(NOT_ALLOWED);
     }
-    sqlx::query(
-        "INSERT INTO group_members (conversation_id, user_id, joined_seq)
-         SELECT $1, $2, last_seq FROM conversations WHERE id = $1
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(id)
-    .bind(req.user_id)
-    .execute(&mut *tx)
-    .await?;
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM group_members WHERE conversation_id = $1")
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await?;
-    if count > MAX_MEMBERS as i64 {
-        return Err(invalid("invalid_members"));
-    }
+    insert_member(&mut tx, id, req.user_id).await?;
     tx.commit().await?;
     notify(&app, id, &[]).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Quản trị xoá người khác, hoặc tự rời nhóm.
+/// Tự rời nhóm; trưởng nhóm xoá được mọi người; phó nhóm chỉ xoá thành viên thường.
 pub(crate) async fn remove(
     State(app): State<App>,
     session: Session,
     Path((id, user)): Path<(Uuid, Uuid)>,
 ) -> Result<StatusCode, ApiError> {
-    let (mut tx, admin) = lock(&app, id, session.user_id).await?;
-    if user != session.user_id && !admin {
-        return Err(NOT_ALLOWED);
+    let (mut tx, me) = lock(&app, id, session.user_id).await?;
+    if user != session.user_id && !me.admin {
+        let target = rank(&mut tx, id, user).await?;
+        if !me.deputy || target.is_some_and(|(admin, deputy)| admin || deputy) {
+            return Err(NOT_ALLOWED);
+        }
     }
     let removed = sqlx::query("DELETE FROM group_members WHERE conversation_id = $1 AND user_id = $2")
         .bind(id)
@@ -219,12 +264,12 @@ pub(crate) async fn remove(
     if removed.rows_affected() == 0 {
         return Err(NOT_FOUND);
     }
-    // Không còn quản trị thì người vào sớm nhất lên thay.
+    // Không còn trưởng nhóm thì phó nhóm, rồi người vào sớm nhất, lên thay.
     sqlx::query(
-        "UPDATE group_members SET admin = true
+        "UPDATE group_members SET admin = true, deputy = false
          WHERE conversation_id = $1
            AND user_id = (SELECT user_id FROM group_members WHERE conversation_id = $1
-                          ORDER BY joined_at, user_id LIMIT 1)
+                          ORDER BY deputy DESC, joined_at, user_id LIMIT 1)
            AND NOT EXISTS (SELECT 1 FROM group_members WHERE conversation_id = $1 AND admin)",
     )
     .bind(id)
@@ -245,6 +290,167 @@ pub(crate) async fn remove(
     tx.commit().await?;
     notify(&app, id, &[user]).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Chỉ trưởng nhóm cử và bỏ phó nhóm.
+pub(crate) async fn set_role(
+    State(app): State<App>,
+    session: Session,
+    Path((id, user)): Path<(Uuid, Uuid)>,
+    Json(req): Json<Role>,
+) -> Result<StatusCode, ApiError> {
+    let (mut tx, me) = lock(&app, id, session.user_id).await?;
+    if !me.admin || user == session.user_id {
+        return Err(NOT_ALLOWED);
+    }
+    let changed =
+        sqlx::query("UPDATE group_members SET deputy = $3 WHERE conversation_id = $1 AND user_id = $2")
+            .bind(id)
+            .bind(user)
+            .bind(req.deputy)
+            .execute(&mut *tx)
+            .await?;
+    if changed.rows_affected() == 0 {
+        return Err(NOT_FOUND);
+    }
+    tx.commit().await?;
+    notify(&app, id, &[]).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Chỉ trưởng nhóm đổi cài đặt.
+pub(crate) async fn settings(
+    State(app): State<App>,
+    session: Session,
+    Path(id): Path<Uuid>,
+    Json(req): Json<GroupSettings>,
+) -> Result<StatusCode, ApiError> {
+    let (mut tx, me) = lock(&app, id, session.user_id).await?;
+    if !me.admin {
+        return Err(NOT_ALLOWED);
+    }
+    let current: Option<Uuid> = sqlx::query_scalar("SELECT link_code FROM conversations WHERE id = $1")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    let on = req.link.unwrap_or(current.is_some());
+    let code = on.then(|| current.filter(|_| !req.new_link).unwrap_or_else(Uuid::new_v4));
+    // Vừa bật link thì duyệt thành viên cũng bật, trừ khi nói rõ khác đi.
+    let approval = req.approval.or((current.is_none() && on).then_some(true));
+    sqlx::query(
+        "UPDATE conversations SET link_code = $2, approval = COALESCE($3, approval),
+             admins_only = COALESCE($4, admins_only)
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(code)
+    .bind(approval)
+    .bind(req.admins_only)
+    .execute(&mut *tx)
+    .await?;
+    if code.is_none() {
+        sqlx::query("DELETE FROM join_requests WHERE conversation_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    notify(&app, id, &[]).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Vào nhóm bằng link. Mã sai, link tắt và bị chặn đều trả 404 như nhau.
+pub(crate) async fn join(
+    State(app): State<App>,
+    session: Session,
+    Json(req): Json<JoinCode>,
+) -> Result<Json<Joined>, ApiError> {
+    session.device_id.ok_or(NO_DEVICE)?;
+    if !app.joins.take(&session.user_id.to_string()) {
+        return Err(TOO_MANY);
+    }
+    let mut tx = app.db.begin().await?;
+    let (id, name, approval): (Uuid, String, bool) =
+        sqlx::query_as("SELECT id, name, approval FROM conversations WHERE link_code = $1 FOR UPDATE")
+            .bind(req.code)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(NOT_FOUND)?;
+    if rank(&mut tx, id, session.user_id).await?.is_some() {
+        return Ok(Json(Joined { group_id: id, name, pending: false }));
+    }
+    let blocked: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM blocks b JOIN group_members m ON m.conversation_id = $1 AND m.admin
+         WHERE (b.blocker_id = m.user_id AND b.blocked_id = $2)
+            OR (b.blocker_id = $2 AND b.blocked_id = m.user_id))",
+    )
+    .bind(id)
+    .bind(session.user_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if blocked {
+        return Err(NOT_FOUND);
+    }
+    if approval {
+        sqlx::query(
+            "INSERT INTO join_requests (conversation_id, user_id)
+             SELECT $1, $2 WHERE (SELECT count(*) FROM join_requests WHERE conversation_id = $1) < 100
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(id)
+        .bind(session.user_id)
+        .execute(&mut *tx)
+        .await?;
+    } else {
+        insert_member(&mut tx, id, session.user_id).await?;
+    }
+    tx.commit().await?;
+    notify(&app, id, &[]).await?;
+    Ok(Json(Joined { group_id: id, name, pending: approval }))
+}
+
+pub(crate) async fn approve(
+    State(app): State<App>,
+    session: Session,
+    Path((id, user)): Path<(Uuid, Uuid)>,
+) -> Result<StatusCode, ApiError> {
+    let mut tx = take_request(&app, id, session.user_id, user).await?;
+    insert_member(&mut tx, id, user).await?;
+    tx.commit().await?;
+    notify(&app, id, &[]).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) async fn reject(
+    State(app): State<App>,
+    session: Session,
+    Path((id, user)): Path<(Uuid, Uuid)>,
+) -> Result<StatusCode, ApiError> {
+    take_request(&app, id, session.user_id, user).await?.commit().await?;
+    notify(&app, id, &[]).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Gỡ một yêu cầu khỏi danh sách chờ; chỉ trưởng và phó nhóm.
+async fn take_request(
+    app: &App,
+    id: Uuid,
+    me: Uuid,
+    user: Uuid,
+) -> Result<Transaction<'static, Postgres>, ApiError> {
+    let (mut tx, rank) = lock(app, id, me).await?;
+    if !rank.manages() {
+        return Err(NOT_ALLOWED);
+    }
+    let taken = sqlx::query("DELETE FROM join_requests WHERE conversation_id = $1 AND user_id = $2")
+        .bind(id)
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
+    if taken.rows_affected() == 0 {
+        return Err(NOT_FOUND);
+    }
+    Ok(tx)
 }
 
 async fn member_ids(app: &App, id: Uuid) -> Result<Vec<Uuid>, sqlx::Error> {
@@ -313,7 +519,7 @@ pub(crate) async fn store(
         }
         _ => return Err("invalid".into()),
     };
-    let (mut tx, _) = lock(app, id, me).await.map_err(|_| "cannot_send")?;
+    let (mut tx, rank) = lock(app, id, me).await.map_err(|_| "cannot_send")?;
     let alive: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM sessions s JOIN devices d ON d.id = s.device_id
          WHERE s.token_hash = $1 AND s.expires_at > now() AND d.revoked_at IS NULL)",
@@ -338,11 +544,15 @@ pub(crate) async fn store(
     if !limiter.take(&me.to_string()) {
         return Err("too_many_requests".into());
     }
-    let (epoch, previous, stale): (i64, Vec<u8>, bool) =
-        sqlx::query_as("SELECT epoch, group_info, stale FROM conversations WHERE id = $1")
+    let (epoch, previous, stale, admins_only): (i64, Vec<u8>, bool, bool) =
+        sqlx::query_as("SELECT epoch, group_info, stale, admins_only FROM conversations WHERE id = $1")
             .bind(id)
             .fetch_one(&mut *tx)
             .await?;
+    // Server không đọc được nội dung nên cảm xúc, bình chọn cũng bị chặn theo.
+    if admins_only && msg.kind == MessageKind::Application && !rank.manages() {
+        return Err("admins_only".into());
+    }
     match msg.kind {
         MessageKind::Welcome if !previous.is_empty() => return Err("group_exists".into()),
         MessageKind::Welcome => {}
