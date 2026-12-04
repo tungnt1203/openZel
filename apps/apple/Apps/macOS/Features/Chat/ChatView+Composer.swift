@@ -4,63 +4,72 @@ import SwiftUI
 
 /// Ô nhập, trả lời và sửa tin.
 extension ChatView {
-    /// Hàng biểu tượng phía trên, ô nhập phía dưới.
+    /// Một hàng: nút đính kèm, ô nhập, nút gửi.
     var composer: some View {
         VStack(spacing: 0) {
             Divider()
-            HStack(spacing: 4) {
-                IconButton(icon: "face.smiling", title: "Biểu tượng cảm xúc", active: pickingEmoji) { pickingEmoji.toggle() }
-                    .popover(isPresented: $pickingEmoji, arrowEdge: .top) {
-                        EmojiPicker { draft += $0 }
-                    }
-                IconButton(icon: "face.dashed", title: "Sticker", active: pickingSticker) { pickingSticker.toggle() }
-                    .popover(isPresented: $pickingSticker, arrowEdge: .top) {
-                        StickerPicker { sticker in
-                            pickingSticker = false
-                            model.perform { try await model.session?.sendSticker(sticker, to: peer) }
-                        }
-                    }
-                IconButton(icon: "paperclip", title: "Gửi ảnh hoặc file") { pickingFile = true }
-                IconButton(icon: "mic", title: "Ghi tin nhắn thoại") { model.perform { try await recorder.start() } }
-                    .disabled(recorder.started != nil)
-                if chat?.isGroup == true {
-                    IconButton(icon: "chart.bar", title: "Tạo bình chọn") { creatingPoll = true }
-                }
-                Spacer()
-            }
-            .padding(.horizontal, 10).padding(.vertical, 5)
-            Divider()
             HStack(alignment: .bottom, spacing: 8) {
-                TextField("Nhắn tin tới \(peer.display_name)", text: $draft, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 14))
-                    .lineLimit(1...5)
-                    .focused($typingFocused)
-                    // Enter gửi, Shift+Enter xuống dòng.
-                    .onKeyPress(keys: [.return]) { press in
-                        guard !press.modifiers.contains(.shift) else { return .ignored }
-                        send()
-                        return .handled
+                HStack(spacing: 0) {
+                    IconButton(icon: "paperclip", title: "Gửi ảnh hoặc file") { pickingFile = true }
+                    IconButton(icon: "face.dashed", title: "Sticker", active: pickingSticker) { pickingSticker.toggle() }
+                        .popover(isPresented: $pickingSticker, arrowEdge: .top) {
+                            StickerPicker { sticker in
+                                pickingSticker = false
+                                model.perform { try await model.session?.sendSticker(sticker, to: peer) }
+                            }
+                        }
+                    IconButton(icon: "mic", title: "Ghi tin nhắn thoại") { model.perform { try await recorder.start() } }
+                        .disabled(recorder.started != nil)
+                    if chat?.isGroup == true {
+                        IconButton(icon: "chart.bar", title: "Tạo bình chọn") { creatingPoll = true }
                     }
-                    .onChange(of: draft) {
-                        if !draft.isEmpty, chat?.pending == false { model.userIsTyping(to: peer.id) }
-                    }
-                    .padding(.vertical, 7)
+                }
+                .padding(.bottom, 2)
+                HStack(alignment: .bottom, spacing: 4) {
+                    TextField("Nhắn tin tới \(peer.display_name)", text: $draft, axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 14))
+                        .lineLimit(1...5)
+                        .focused($typingFocused)
+                        // Enter gửi, Shift+Enter xuống dòng.
+                        .onKeyPress(keys: [.return]) { press in
+                            guard !press.modifiers.contains(.shift) else { return .ignored }
+                            send()
+                            return .handled
+                        }
+                        .onChange(of: draft) {
+                            if !draft.isEmpty, chat?.pending == false { model.userIsTyping(to: peer.id) }
+                        }
+                        .padding(.vertical, 8)
+                    IconButton(icon: "face.smiling", title: "Biểu tượng cảm xúc", active: pickingEmoji) { pickingEmoji.toggle() }
+                        .popover(isPresented: $pickingEmoji, arrowEdge: .top) {
+                            EmojiPicker { draft += $0 }
+                        }
+                        .padding(.bottom, 2)
+                }
+                .padding(.leading, 14).padding(.trailing, 4)
+                .background(Theme.field, in: RoundedRectangle(cornerRadius: 18))
                 if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Button {
                         model.perform { try await model.session?.send("👍", to: peer) }
-                    } label: { Text("👍").font(.system(size: 22)).frame(width: 36, height: 32) }
+                    } label: { Text("👍").font(.system(size: 22)).frame(width: 36, height: 34) }
                         .buttonStyle(.plain)
                         .help("Gửi nhanh 👍")
+                        .accessibilityLabel("Gửi nhanh 👍")
                 } else {
-                    Button("GỬI", action: send)
-                        .buttonStyle(.plain)
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(Theme.accent)
-                        .frame(height: 32)
+                    Button(action: send) {
+                        Image(systemName: "paperplane.fill")
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .background(Theme.accent, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Gửi (Enter)")
+                    .accessibilityLabel("Gửi")
+                    .padding(.horizontal, 1)
                 }
             }
-            .padding(.horizontal, 14).padding(.vertical, 6)
+            .padding(.horizontal, 10).padding(.vertical, 8)
         }
         .background(Theme.panel)
         .disabled(chat?.left == true || readOnly)

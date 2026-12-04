@@ -2,6 +2,7 @@
 import AppKit
 import CryptoKit
 import OpenZelKit
+import SwiftUI
 
 /// Chụp cửa sổ app với dữ liệu mẫu để xem giao diện, không cần quyền ghi màn hình.
 /// Chỉ chạy khi đặt `OPENZEL_SNAPSHOT=<thư mục>`; nên dùng kèm server thử và `OPENZEL_DATA_DIR` tạm.
@@ -88,6 +89,12 @@ enum Snapshot {
         model.selected = lanUser
         try await save("thong-tin", output)
         UserDefaults.standard.set(showInfo, forKey: "showInfo")
+        try await model.refresh()
+        try await render("them-ban", AddFriendSheet(model: model).environment(model), output)
+        model.tab = .contacts
+        try await save("danh-ba", output)
+        model.tab = .messages
+        try await render("cai-dat", SettingsSheet(model: model).environment(model), output)
         NSApp.appearance = NSAppearance(named: .darkAqua)
         try await save("toi", output)
         NSApp.appearance = nil
@@ -115,6 +122,22 @@ enum Snapshot {
             model.diaryAuthor = nil
         }
         model.tab = .messages
+    }
+
+    /// Chụp một khung không nằm trong cửa sổ chính, ví dụ hộp thoại.
+    private static func render(_ name: String, _ content: some View, _ output: URL) async throws {
+        let host = NSHostingView(rootView: content)
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: [.borderless],
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+        try await Task.sleep(for: .seconds(1))
+        guard let image = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
+        host.cacheDisplay(in: host.bounds, to: image)
+        try image.representation(using: .png, properties: [:])?.write(to: output.appendingPathComponent("\(name).png"))
     }
 
     private static func sample(_ color: NSColor) -> Data {

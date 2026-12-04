@@ -220,6 +220,8 @@ struct PostCard: View {
                 Spacer()
                 if mine {
                     IconButton(icon: "trash", title: "Xoá bài") {
+                        guard confirmed("Xoá bài này?", "Ảnh, lượt thích và bình luận cũng bị xoá.", action: "Xoá")
+                        else { return }
                         model.perform {
                             try await model.session?.deletePost(post.id)
                             changed()
