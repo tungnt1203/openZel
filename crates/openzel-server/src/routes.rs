@@ -54,6 +54,13 @@ pub fn router(db: PgPool) -> Router {
                 .delete(profile::remove_cover)
                 .layer(DefaultBodyLimit::max(profile::MAX_COVER)),
         )
+        .route(
+            "/v1/groups/{id}/avatar",
+            get(groups::avatar)
+                .put(groups::set_avatar)
+                .delete(groups::remove_avatar)
+                .layer(DefaultBodyLimit::max(profile::MAX_AVATAR)),
+        )
         .route("/v1/devices", get(devices::list))
         .route("/v1/devices/current", put(devices::register))
         .route("/v1/devices/{id}", axum::routing::delete(devices::remove))

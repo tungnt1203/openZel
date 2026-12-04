@@ -101,6 +101,23 @@ extension Session {
         try await sync()
     }
 
+    /// Ảnh được cắt vuông, thu nhỏ và ghi lại. `nil` là xoá ảnh. Không mã hoá đầu cuối.
+    public func setGroupAvatar(_ contents: Data?, groupId: String) async throws {
+        let path = "/v1/groups/\(groupId)/avatar"
+        if let contents {
+            _ = try await api.raw("PUT", path, body: try Files.avatar(contents))
+        } else {
+            _ = try await api.request("DELETE", path)
+        }
+        try await sync()
+    }
+
+    public func groupAvatar(_ groupId: String) async throws -> Data {
+        // Id đến từ server, vẫn chỉ nhận đúng dạng UUID trước khi ghép vào đường dẫn.
+        guard UUID(uuidString: groupId) != nil else { throw APIError("not_found") }
+        return try await api.raw("GET", "/v1/groups/\(groupId)/avatar")
+    }
+
     func isGroup(_ chatId: String) -> Bool { data.chats[chatId]?.isGroup == true }
 
     func remoteConversation(_ group: RemoteGroup) -> RemoteConversation {
@@ -122,6 +139,7 @@ extension Session {
             chat.approval = group.approval
             chat.linkCode = group.link_code
             chat.requests = group.requests
+            chat.avatar = group.avatar
             chat.left = nil
             data.chats[group.id] = chat
             guard let old else { continue }

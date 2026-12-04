@@ -117,7 +117,6 @@ struct EditProfileSheet: View {
     @State private var gender = ""
     @State private var hasBirthday = false
     @State private var birthday = Date()
-    @State private var pickingPhoto = false
     @State private var pickingCover = false
     /// Chỉ cho lưu khi đã tải được hồ sơ, để không ghi đè bằng ô trống.
     @State private var loaded = false
@@ -125,22 +124,26 @@ struct EditProfileSheet: View {
     var body: some View {
         Form {
             if let me = model.session?.me {
-                CoverImage(image: model.covers[me.id])
-                HStack {
-                    Button("Đổi ảnh bìa…") { pickingCover = true }
-                    if model.covers[me.id] != nil {
-                        Button("Xoá ảnh bìa", role: .destructive) { model.setCover(nil) }
+                VStack(spacing: 0) {
+                    CoverImage(image: model.covers[me.id])
+                        .overlay(alignment: .topTrailing) {
+                            Menu("Ảnh bìa") {
+                                Button("Chọn ảnh…") { pickingCover = true }
+                                if model.covers[me.id] != nil {
+                                    Button("Xoá ảnh bìa", role: .destructive) { model.setCover(nil) }
+                                }
+                            }
+                            .fixedSize()
+                            .padding(6)
+                        }
+                    EditableAvatar(user: me, size: 80, hasPicture: model.avatars[me.id] != nil) {
+                        model.setAvatar($0)
                     }
+                    .padding(.top, -40)
                 }
+                .frame(maxWidth: .infinity)
                 .fileImporter(isPresented: $pickingCover, allowedContentTypes: [.image]) { result in
                     if case .success(let url) = result { model.setCover(url) }
-                }
-                HStack {
-                    Avatar(user: me, size: 72)
-                    Button("Đổi ảnh…") { pickingPhoto = true }
-                    if model.avatars[me.id] != nil {
-                        Button("Xoá ảnh", role: .destructive) { model.setAvatar(nil) }
-                    }
                 }
             }
             TextField("Tên hiển thị", text: $name)
@@ -165,9 +168,6 @@ struct EditProfileSheet: View {
         }
         .formStyle(.grouped)
         .frame(width: 420, height: 640)
-        .fileImporter(isPresented: $pickingPhoto, allowedContentTypes: [.image]) { result in
-            if case .success(let url) = result { model.setAvatar(url) }
-        }
         .task {
             guard let me = model.session?.me else { return }
             model.perform {
@@ -221,6 +221,14 @@ struct ProfileSheet: View {
                 LabeledContent("Ngày sinh") { Text(date, format: .dateTime.day().month().year()) }
             }
             HStack {
+                if user.id != model.session?.me.id {
+                    Button("Nhắn tin") {
+                        model.selected = user
+                        model.tab = .messages
+                        dismiss()
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
                 if user.id == model.session?.me.id || model.friends.friends.contains(where: { $0.id == user.id }) {
                     Button("Xem Nhật ký") {
                         model.diaryAuthor = user

@@ -41,17 +41,17 @@ struct Avatar: View {
     }
 
     @ViewBuilder private var picture: some View {
-        if model?.chats.contains(where: { $0.id == user.id && $0.isGroup }) == true {
+        if let image = model?.avatars[user.id] {
+            Image(nsImage: image).resizable().scaledToFill()
+                .frame(width: size, height: size)
+                .clipShape(Circle())
+        } else if model?.chats.contains(where: { $0.id == user.id && $0.isGroup }) == true {
             Image(systemName: "person.2.fill")
                 .font(.system(size: size * 0.4))
                 .foregroundStyle(Theme.accent)
                 .frame(width: size, height: size)
                 .background(Theme.selected, in: Circle())
                 .overlay(Circle().stroke(Theme.accent.opacity(0.25)))
-        } else if let image = model?.avatars[user.id] {
-            Image(nsImage: image).resizable().scaledToFill()
-                .frame(width: size, height: size)
-                .clipShape(Circle())
         } else {
             initial
         }
@@ -66,6 +66,38 @@ struct Avatar: View {
             .foregroundStyle(.white)
             .frame(width: size, height: size)
             .background(colors[index], in: Circle())
+    }
+}
+
+
+/// Ảnh đại diện có nút máy ảnh để đổi hoặc xoá.
+struct EditableAvatar: View {
+    let user: User
+    let size: CGFloat
+    let hasPicture: Bool
+    /// `nil` là xoá ảnh.
+    let change: (URL?) -> Void
+    @State private var picking = false
+
+    var body: some View {
+        Avatar(user: user, size: size)
+            .overlay(alignment: .bottomTrailing) {
+                Menu {
+                    Button("Chọn ảnh…") { picking = true }
+                    if hasPicture { Button("Xoá ảnh", role: .destructive) { change(nil) } }
+                } label: {
+                    Image(systemName: "camera.fill").font(.system(size: 11))
+                }
+                .menuStyle(.button)
+                .menuIndicator(.hidden)
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.circle)
+                .fixedSize()
+                .accessibilityLabel("Đổi ảnh đại diện")
+            }
+            .fileImporter(isPresented: $picking, allowedContentTypes: [.image]) { result in
+                if case .success(let url) = result { change(url) }
+            }
     }
 }
 

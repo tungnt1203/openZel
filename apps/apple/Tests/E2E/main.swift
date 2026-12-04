@@ -592,6 +592,18 @@ try await a.sync()
 try await a.send("sau khi xoa nguoi la", to: group)
 await eventually("nhom van gui nhan binh thuong") { await texts(b, group.id).last == "sau khi xoa nguoi la" }
 
+// Anh nhom: truong, pho doi duoc; chi thanh vien xem.
+let groupPhoto = Data(base64Encoded:
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")!
+try await b.setGroupAvatar(groupPhoto, groupId: group.id)
+await eventually("A thay anh nhom") { await chat(a, group.id)?.avatar != nil }
+let groupPicture = try await a.groupAvatar(group.id)
+check(groupPicture.starts(with: [0xFF, 0xD8, 0xFF]), "anh nhom la jpeg")
+check((try? await stranger.groupAvatar(group.id)) == nil, "nguoi ngoai khong xem duoc anh nhom")
+check((try? await stranger.setGroupAvatar(nil, groupId: group.id)) == nil, "nguoi ngoai khong doi duoc anh nhom")
+try await a.setGroupAvatar(nil, groupId: group.id)
+await eventually("xoa anh nhom") { await chat(b, group.id)?.avatar == nil }
+
 // Ghim tin chung trong nhom, toi da 3.
 func pins(_ session: Session) async -> [String] { await chat(session, group.id)?.pinnedLines.map(\.text) ?? [] }
 try await b.pin(fromA.id, on: true, peer: group)

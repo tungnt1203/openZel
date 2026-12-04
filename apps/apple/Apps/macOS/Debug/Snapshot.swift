@@ -106,6 +106,11 @@ enum Snapshot {
         try await me.send("Xem địa điểm ở https://example.com/da-lat nhé", to: group)
         model.selected = group
         try await save("nhom", output)
+        try await me.setGroupAvatar(sample(.systemIndigo), groupId: group.id)
+        try await model.refresh()
+        try await render("thanh-vien", GroupSheet(model: model, groupId: group.id).environment(model), output)
+        try await render("sua-ho-so", EditProfileSheet(model: model).environment(model), output)
+        try await render("ho-so", ProfileSheet(model: model, user: lanUser).environment(model), output)
         try await lan.createPost("Sáng nay trời đẹp quá!", images: [sample(.systemTeal), sample(.systemOrange)])
         try await minh.createPost("Đang ở quán quen ☕️", images: [], moment: true)
         model.tab = .diary

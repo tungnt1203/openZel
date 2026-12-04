@@ -8,6 +8,8 @@ struct GroupSheet: View {
     let groupId: String
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
+    @State private var renaming = false
+    @State private var profile: User?
 
     private var chat: Chat? { model.chats.first { $0.id == groupId } }
 
@@ -17,14 +19,7 @@ struct GroupSheet: View {
         let mine = chat?.member(me)
         let others = model.friends.friends.filter { friend in !members.contains { $0.id == friend.id } }
         VStack(alignment: .leading, spacing: 12) {
-            Text("\(chat?.peer.display_name ?? "") (\(members.count) người)").font(.headline)
-            if mine?.manages == true {
-                HStack {
-                    TextField("Tên mới", text: $name)
-                    Button("Đổi tên") { act { try await $0.renameGroup(groupId, to: name) } }
-                        .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-            }
+            header(count: members.count, manages: mine?.manages == true)
             List {
                 if let requests = chat?.requests, !requests.isEmpty {
                     Section("Chờ duyệt") {
@@ -68,6 +63,50 @@ struct GroupSheet: View {
         }
         .padding(20)
         .frame(width: 420)
+        .sheet(item: $profile) { ProfileSheet(model: model, user: $0) }
+        // Bấm "Nhắn tin" hay "Xem Nhật ký" trong hồ sơ thì đóng luôn hộp này.
+        .onChange(of: model.selected?.id) { dismiss() }
+        .onChange(of: model.tab) { dismiss() }
+    }
+
+    private func header(count: Int, manages: Bool) -> some View {
+        let group = User(id: groupId, display_name: chat?.peer.display_name ?? "")
+        return VStack(spacing: 8) {
+            if manages {
+                EditableAvatar(user: group, size: 72, hasPicture: model.avatars[groupId] != nil) {
+                    model.setGroupAvatar($0, groupId: groupId)
+                }
+            } else {
+                Avatar(user: group, size: 72)
+            }
+            if renaming {
+                HStack {
+                    TextField("Tên nhóm", text: $name).textFieldStyle(.roundedBorder).onSubmit(rename)
+                    Button("Lưu", action: rename).disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Button("Huỷ") { renaming = false }
+                }
+            } else {
+                HStack(spacing: 6) {
+                    Text(group.display_name).font(.title2.bold()).lineLimit(1)
+                    if manages {
+                        IconButton(icon: "pencil", title: "Đổi tên nhóm") {
+                            name = group.display_name
+                            renaming = true
+                        }
+                    }
+                }
+            }
+            Text("\(count) thành viên · Tên và ảnh nhóm không mã hoá đầu cuối")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func rename() {
+        let new = name.trimmingCharacters(in: .whitespaces)
+        guard !new.isEmpty else { return }
+        act { try await $0.renameGroup(groupId, to: new) }
+        renaming = false
     }
 
     private func row(_ member: GroupMember, mine: GroupMember?) -> some View {
@@ -75,26 +114,43 @@ struct GroupSheet: View {
         // Phó nhóm chỉ xoá được thành viên thường.
         let removable = !me && (mine?.admin == true || mine?.deputy == true && !member.manages)
         return HStack {
-            Avatar(user: User(id: member.id, display_name: member.display_name), size: 24)
-            Text(me ? "\(member.display_name) (bạn)" : member.display_name)
+            Button { profile = User(id: member.id, display_name: member.display_name) } label: {
+                HStack {
+                    Avatar(user: User(id: member.id, display_name: member.display_name), size: 30)
+                    Text(me ? "\(member.display_name) (bạn)" : member.display_name).lineLimit(1)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Xem hồ sơ")
             if member.manages {
                 Text(member.admin ? "Trưởng nhóm" : "Phó nhóm").font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            if mine?.admin == true && !me {
-                Button(member.deputy == true ? "Bỏ phó nhóm" : "Cử làm phó") {
-                    act { try await $0.setDeputy(member.deputy != true, userId: member.id, in: groupId) }
-                }
-            }
-            if removable {
-                Button("Xoá", role: .destructive) {
-                    if confirmed(
-                        "Xoá \(member.display_name) khỏi nhóm?", "Người này không nhận được tin mới của nhóm.",
-                        action: "Xoá")
-                    {
-                        act { try await $0.removeMember(member.id, from: groupId) }
+            if (mine?.admin == true && !me) || removable {
+                Menu {
+                    if mine?.admin == true && !me {
+                        Button(member.deputy == true ? "Bỏ phó nhóm" : "Cử làm phó nhóm") {
+                            act { try await $0.setDeputy(member.deputy != true, userId: member.id, in: groupId) }
+                        }
                     }
+                    if removable {
+                        Button("Xoá khỏi nhóm", role: .destructive) {
+                            if confirmed(
+                                "Xoá \(member.display_name) khỏi nhóm?",
+                                "Người này không nhận được tin mới của nhóm.", action: "Xoá")
+                            {
+                                act { try await $0.removeMember(member.id, from: groupId) }
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
                 }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel("Quản lý \(member.display_name)")
             }
         }
     }
