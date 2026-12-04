@@ -10,29 +10,51 @@ struct LoginView: View {
     @State private var name = ""
 
     var body: some View {
-        Form {
-            TextField("Số điện thoại", text: $phone)
-            SecureField("Mật khẩu", text: $password)
-            if registering { TextField("Tên hiển thị", text: $name) }
-            if let error = model.error { Text(error).foregroundStyle(.red) }
+        VStack(spacing: 14) {
+            Image(systemName: "bubble.left.and.bubble.right.fill")
+                .font(.system(size: 44)).foregroundStyle(Theme.accent)
+            Text("openZel").font(.largeTitle.bold()).foregroundStyle(Theme.accent)
+            Text(registering ? "Tạo tài khoản mới" : "Đăng nhập để nhắn tin mã hoá đầu cuối")
+                .font(.callout).foregroundStyle(.secondary)
+            VStack(spacing: 10) {
+                field("phone") { TextField("Số điện thoại", text: $phone) }
+                field("lock") { SecureField("Mật khẩu", text: $password) }
+                if registering { field("person") { TextField("Tên hiển thị", text: $name) } }
+            }
+            .padding(.top, 8)
+            if let error = model.error { Text(error).font(.callout).foregroundStyle(.red) }
             if model.atDeviceLimit {
                 Button("Gỡ thiết bị cũ nhất và đăng nhập") {
                     model.login(phone: phone, password: password, name: nil, replaceOldest: true)
                 }
             }
-            HStack {
-                Button(registering ? "Đã có tài khoản" : "Tạo tài khoản") { registering.toggle() }
-                    .buttonStyle(.link)
-                Spacer()
-                Button(registering ? "Đăng ký" : "Đăng nhập") {
-                    model.login(phone: phone, password: password, name: registering ? name : nil)
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(model.busy || phone.isEmpty || password.isEmpty)
+            Button {
+                model.login(phone: phone, password: password, name: registering ? name : nil)
+            } label: {
+                Text(registering ? "Đăng ký" : "Đăng nhập").bold().frame(maxWidth: .infinity)
             }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .tint(Theme.accent)
+            .keyboardShortcut(.defaultAction)
+            .disabled(model.busy || phone.isEmpty || password.isEmpty)
+            Button(registering ? "Đã có tài khoản" : "Tạo tài khoản") { registering.toggle() }
+                .buttonStyle(.link)
         }
-        .formStyle(.grouped)
-        .frame(maxWidth: 380)
+        .padding(32)
+        .frame(width: 360)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Theme.panel).shadow(color: .black.opacity(0.08), radius: 16, y: 6))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.canvas)
+    }
+
+    private func field(_ icon: String, @ViewBuilder _ content: () -> some View) -> some View {
+        HStack {
+            Image(systemName: icon).foregroundStyle(.secondary).frame(width: 18)
+            content().textFieldStyle(.plain)
+        }
+        .padding(10)
+        .background(Theme.field, in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -60,36 +82,67 @@ struct MainView: View {
     var body: some View {
         HStack(spacing: 0) {
             rail
-            NavigationSplitView {
-                List(selection: $model.selected) {
-                    if tab == .messages { messages } else { contacts }
+            sidebar
+            Divider()
+            if let peer = model.selected {
+                // Tên nhóm đổi được: lấy bản mới nhất.
+                ChatView(model: model, peer: model.chats.first { $0.id == peer.id }?.peer ?? peer).id(peer.id)
+            } else {
+                VStack(spacing: 12) {
+                    Image(systemName: "bubble.left.and.bubble.right")
+                        .font(.system(size: 54)).foregroundStyle(Theme.accent)
+                    Text("Chào mừng đến với openZel").font(.title2.bold())
+                    Text("Chọn một hội thoại để bắt đầu nhắn tin").foregroundStyle(.secondary)
                 }
-                .searchable(
-                    text: $query, placement: .sidebar,
-                    prompt: tab == .messages ? "Tìm trong tin nhắn" : "Tìm trong danh bạ")
-                .navigationSplitViewColumnWidth(min: 240, ideal: 280)
-                .safeAreaInset(edge: .bottom) {
-                    if let error = model.error {
-                        Text(error).font(.caption).foregroundStyle(.red).padding(8)
-                    }
-                }
-            } detail: {
-                if let peer = model.selected {
-                    // Tên nhóm đổi được: lấy bản mới nhất.
-                    ChatView(model: model, peer: model.chats.first { $0.id == peer.id }?.peer ?? peer).id(peer.id)
-                } else {
-                    Text("Chọn một người để nhắn tin").foregroundStyle(.secondary)
-                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Theme.canvas)
             }
         }
+        .ignoresSafeArea(.container, edges: .top)
         .sheet(isPresented: $showingDevices) { devicesSheet }
         .sheet(isPresented: $editingProfile) { EditProfileSheet(model: model) }
         .sheet(isPresented: $creatingGroup) { NewGroupSheet(model: model) }
     }
 
+    /// Ô tìm kiếm và danh sách hội thoại hoặc danh bạ.
+    private var sidebar: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField(tab == .messages ? "Tìm trong tin nhắn" : "Tìm trong danh bạ", text: $query)
+                        .textFieldStyle(.plain)
+                    if !query.isEmpty {
+                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.plain).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 30)
+                .background(Theme.field, in: RoundedRectangle(cornerRadius: 7))
+                IconButton(icon: "person.badge.plus", title: "Thêm bạn") { query = ""; tab = .contacts }
+                IconButton(icon: "person.2.badge.plus", title: "Tạo nhóm") { creatingGroup = true }
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 14).padding(.bottom, 10)
+            Divider()
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if tab == .messages { messages } else { contacts }
+                }
+                .padding(.bottom, 8)
+            }
+            if let error = model.error {
+                Text(error).font(.caption).foregroundStyle(.red).padding(8)
+            }
+        }
+        .frame(width: 300)
+        .background(Theme.panel)
+    }
+
     /// Cột biểu tượng bên trái.
     private var rail: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 10) {
             if let me = model.session?.me {
                 Button { editingProfile = true } label: { Avatar(user: me, size: 38) }
                     .buttonStyle(.plain)
@@ -112,9 +165,9 @@ struct MainView: View {
             railButton("gearshape.fill", "Thiết bị và quyền riêng tư") { showingDevices = true }
             railButton("rectangle.portrait.and.arrow.right", "Đăng xuất") { model.logout() }
         }
-        .padding(.vertical, 12)
-        .frame(width: 60)
-        .background(Color(red: 0, green: 0.4, blue: 0.9))
+        .padding(.top, 40).padding(.bottom, 12)
+        .frame(width: 72)
+        .background(Theme.rail)
     }
 
     private func railButton(
@@ -145,33 +198,38 @@ struct MainView: View {
     }
 
     @ViewBuilder private var messages: some View {
-        chatSection("Tin nhắn", found.filter { !$0.pending })
+        chatSection(nil, found.filter { !$0.pending })
         chatSection("Tin nhắn chờ", found.filter(\.pending))
         if found.isEmpty {
             Text(query.isEmpty ? "Chưa có hội thoại. Mở Danh bạ để bắt đầu." : "Không tìm thấy")
                 .foregroundStyle(.secondary)
+                .padding()
         }
     }
 
     @ViewBuilder private var contacts: some View {
-        Section("Thêm bạn theo số điện thoại") {
-            TextField("Số điện thoại", text: $phone, prompt: Text("Nhập số rồi Enter"))
+        header("Thêm bạn")
+        VStack(spacing: 8) {
+            TextField("Số điện thoại", text: $phone, prompt: Text("Nhập số điện thoại rồi Enter"))
                 .labelsHidden()
                 .textFieldStyle(.roundedBorder)
                 .onSubmit {
                     model.perform { model.selected = try await model.session?.find(phone: phone) }
                 }
+            AddByCode(model: model)
         }
-        Section("Thêm bạn bằng mã QR") { AddByCode(model: model) }
+        .padding(.horizontal, 12)
         userSection("Lời mời kết bạn", matching(model.friends.incoming))
         userSection("Bạn bè (\(model.friends.friends.count))", matching(model.friends.friends))
-        Section("Nhóm") {
-            Button { creatingGroup = true } label: { Label("Tạo nhóm", systemImage: "person.3") }
-                .buttonStyle(.plain)
-            ForEach(matching(model.chats.filter { $0.isGroup && $0.left != true }.map(\.peer))) { userButton($0) }
-        }
+        userSection("Nhóm", matching(model.chats.filter { $0.isGroup && $0.left != true }.map(\.peer)))
         userSection("Đã mời", matching(model.friends.outgoing))
         userSection("Đã chặn", matching(model.blocked))
+    }
+
+    private func header(_ title: String) -> some View {
+        Text(title)
+            .font(.caption.bold()).foregroundStyle(.secondary)
+            .padding(.horizontal, 12).padding(.top, 14).padding(.bottom, 6)
     }
 
     private var devicesSheet: some View {
@@ -209,20 +267,20 @@ struct MainView: View {
         .frame(width: 380)
     }
 
-    @ViewBuilder private func chatSection(_ title: String, _ chats: [Chat]) -> some View {
+    @ViewBuilder private func chatSection(_ title: String?, _ chats: [Chat]) -> some View {
         if !chats.isEmpty {
-            Section(title) {
-                ForEach(chats) { chat in
+            if let title { header(title) }
+            ForEach(chats) { chat in
+                SidebarRow(selected: model.selected?.id == chat.id, action: { model.selected = chat.peer }) {
                     chatRow(chat)
-                        .tag(chat.peer)
-                        .contextMenu {
-                            Button(chat.pinned == true ? "Bỏ ghim" : "Ghim hội thoại") {
-                                model.perform { try await model.session?.setPinned(chat.pinned != true, peerId: chat.id) }
-                            }
-                            Button(chat.muted == true ? "Bật thông báo" : "Tắt thông báo") {
-                                model.perform { try await model.session?.setMuted(chat.muted != true, peerId: chat.id) }
-                            }
-                        }
+                }
+                .contextMenu {
+                    Button(chat.pinned == true ? "Bỏ ghim" : "Ghim hội thoại") {
+                        model.perform { try await model.session?.setPinned(chat.pinned != true, peerId: chat.id) }
+                    }
+                    Button(chat.muted == true ? "Bật thông báo" : "Tắt thông báo") {
+                        model.perform { try await model.session?.setMuted(chat.muted != true, peerId: chat.id) }
+                    }
                 }
             }
         }
@@ -231,24 +289,26 @@ struct MainView: View {
     private func chatRow(_ chat: Chat) -> some View {
         // Khi đang tìm thì hiện tin khớp mới nhất.
         let line = query.isEmpty ? chat.lastMessage : chat.matches(query).last
-        return HStack(spacing: 10) {
-            Avatar(user: chat.peer, size: 40)
-            VStack(alignment: .leading, spacing: 3) {
+        return HStack(spacing: 12) {
+            Avatar(user: chat.peer, size: 48)
+            VStack(alignment: .leading, spacing: 5) {
                 HStack {
-                    Text(chat.peer.display_name).bold(chat.unread != nil).lineLimit(1)
+                    Text(chat.peer.display_name)
+                        .font(.system(size: 14, weight: chat.unread == nil ? .medium : .bold)).lineLimit(1)
                     Spacer()
+                    if chat.pinned == true { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary) }
                     if let date = line?.date {
-                        Text(Timeline.listLabel(date)).font(.caption2).foregroundStyle(.secondary)
+                        Text(Timeline.listLabel(date)).font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 HStack(spacing: 4) {
                     Text(preview(line, in: chat))
-                        .font(.caption).foregroundStyle(chat.unread == nil ? .secondary : .primary).lineLimit(1)
+                        .font(.system(size: 13, weight: chat.unread == nil ? .regular : .semibold))
+                        .foregroundStyle(chat.unread == nil ? .secondary : .primary).lineLimit(1)
                     Spacer()
-                    if chat.muted == true { Image(systemName: "bell.slash").foregroundStyle(.secondary) }
-                    if chat.pinned == true { Image(systemName: "pin.fill").foregroundStyle(.secondary) }
+                    if chat.muted == true { Image(systemName: "bell.slash").font(.caption).foregroundStyle(.secondary) }
                     if let unread = chat.unread {
-                        Text("\(unread)")
+                        Text(unread > 99 ? "99+" : "\(unread)")
                             .font(.caption2.bold())
                             .padding(.horizontal, 6).padding(.vertical, 2)
                             .background(chat.muted == true ? Color.gray : Color.red, in: Capsule())
@@ -257,7 +317,6 @@ struct MainView: View {
                 }
             }
         }
-        .padding(.vertical, 3)
     }
 
     private func preview(_ line: ChatLine?, in chat: Chat) -> String {
@@ -271,24 +330,40 @@ struct MainView: View {
     }
 
     private func userButton(_ user: User) -> some View {
-        // Không gắn tag trùng với mục chat: mỗi dòng tự chọn bằng nút.
-        Button { model.selected = user } label: {
-            HStack {
-                Avatar(user: user, size: 30)
-                Text(user.display_name)
+        SidebarRow(selected: model.selected?.id == user.id, action: { model.selected = user }) {
+            HStack(spacing: 12) {
+                Avatar(user: user, size: 40)
+                Text(user.display_name).lineLimit(1)
                 Spacer()
             }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
     }
 
     @ViewBuilder private func userSection(_ title: String, _ users: [User]) -> some View {
         if !users.isEmpty {
-            Section(title) {
-                ForEach(users) { userButton($0) }
-            }
+            header(title)
+            ForEach(users) { userButton($0) }
         }
+    }
+}
+
+struct SidebarRow<Content: View>: View {
+    let selected: Bool
+    let action: () -> Void
+    @ViewBuilder let content: Content
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            content
+                .padding(.horizontal, 12).padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(selected ? Theme.selected : hovering ? Theme.hover : .clear)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -304,6 +379,8 @@ struct ChatView: View {
     @State private var showingGroup = false
     @State private var showingProfile = false
     @State private var showingMedia = false
+    @AppStorage("showInfo") private var showingInfo = false
+    @State private var pickingEmoji = false
     @State private var creatingPoll = false
     @State private var recorder = VoiceRecorder()
     @FocusState private var typingFocused: Bool
@@ -323,7 +400,10 @@ struct ChatView: View {
     private var isBlocked: Bool { model.blocked.contains { $0.id == peer.id } }
 
     var body: some View {
+        HStack(spacing: 0) {
         VStack(spacing: 0) {
+            header
+            Divider()
             if chat?.pending == true {
                 HStack {
                     Text("Người này đang ở mục tin nhắn chờ")
@@ -370,6 +450,7 @@ struct ChatView: View {
                 .padding()
             }
             .defaultScrollAnchor(.bottom)
+            .background(Theme.canvas)
             }
             if !suggestions.isEmpty {
                 ScrollView(.horizontal) {
@@ -425,29 +506,17 @@ struct ChatView: View {
                 }
                 .padding(.horizontal, 12).padding(.top, 6)
             }
-            HStack {
-                Button { pickingFile = true } label: { Image(systemName: "paperclip") }
-                    .help("Gửi ảnh hoặc file")
-                Button { model.perform { try await recorder.start() } } label: { Image(systemName: "mic") }
-                    .help("Ghi tin nhắn thoại")
-                    .disabled(recorder.started != nil)
-                if chat?.isGroup == true {
-                    Button { creatingPoll = true } label: { Image(systemName: "chart.bar") }
-                        .help("Tạo bình chọn")
-                }
-                TextField("Nhắn tin", text: $draft)
-                    .focused($typingFocused)
-                    .onSubmit(send)
-                    .onChange(of: draft) {
-                        if !draft.isEmpty, chat?.pending == false { model.userIsTyping(to: peer.id) }
-                    }
-                Button("Gửi", action: send).disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-            .padding(8)
-            .disabled(chat?.left == true)
+            composer
         }
-        .navigationTitle(peer.display_name)
-        .navigationSubtitle(model.profiles[peer.id].flatMap(presence) ?? "")
+        if showingInfo {
+            Divider()
+            InfoPanel(
+                model: model, peer: peer,
+                openMedia: { showingMedia = true }, openMembers: { showingGroup = true },
+                openProfile: openProfile, openNumber: { showingNumber = true })
+        }
+        }
+        .background(Theme.panel)
         // Đổi hội thoại thì bỏ bản đang ghi.
         .onDisappear { _ = recorder.stop(keep: false) }
         .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.item]) { result in
@@ -456,21 +525,6 @@ struct ChatView: View {
         // Chỉ tính là đã đọc khi cửa sổ đang được dùng.
         .onChange(of: chat?.unread, initial: true) { markRead() }
         .onChange(of: windowState) { markRead() }
-        .toolbar {
-            Button("Ảnh & file") { showingMedia = true }
-            if chat?.isGroup == true {
-                if chat?.left != true { Button("Thành viên") { showingGroup = true } }
-            } else {
-                Button("Hồ sơ") {
-                    showingProfile = true
-                    model.perform { try await model.loadProfiles() }
-                }
-                if chat?.safetyNumber != nil {
-                    Button("Mã an toàn") { showingNumber = true }
-                }
-                friendButtons
-            }
-        }
         .sheet(isPresented: $showingNumber) { safetySheet }
         .sheet(isPresented: $showingGroup) { GroupSheet(model: model, groupId: peer.id) }
         .sheet(isPresented: $showingProfile) { ProfileSheet(model: model, user: peer) }
@@ -484,6 +538,90 @@ struct ChatView: View {
             return true
         }
         .sheet(item: $forwarding) { ForwardSheet(model: model, line: $0) }
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Avatar(user: peer, size: 42)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(peer.display_name).font(.system(size: 16, weight: .semibold)).lineLimit(1)
+                Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            if chat?.isGroup != true { friendButtons.buttonStyle(.bordered) }
+            if chat?.isGroup == true, chat?.left != true {
+                IconButton(icon: "person.2", title: "Thành viên") { showingGroup = true }
+            }
+            IconButton(icon: "photo.on.rectangle", title: "Ảnh & file") { showingMedia = true }
+            IconButton(icon: "sidebar.right", title: "Thông tin hội thoại", active: showingInfo) { showingInfo.toggle() }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 68)
+    }
+
+    private var subtitle: String {
+        if chat?.isGroup == true { return "\(chat?.members?.count ?? 0) thành viên" }
+        return model.profiles[peer.id].flatMap(presence) ?? "Tin nhắn mã hoá đầu cuối"
+    }
+
+    private func openProfile() {
+        showingProfile = true
+        model.perform { try await model.loadProfiles() }
+    }
+
+    /// Hàng biểu tượng phía trên, ô nhập phía dưới.
+    private var composer: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 4) {
+                IconButton(icon: "face.smiling", title: "Biểu tượng cảm xúc", active: pickingEmoji) { pickingEmoji.toggle() }
+                    .popover(isPresented: $pickingEmoji, arrowEdge: .top) {
+                        EmojiPicker { draft += $0 }
+                    }
+                IconButton(icon: "paperclip", title: "Gửi ảnh hoặc file") { pickingFile = true }
+                IconButton(icon: "mic", title: "Ghi tin nhắn thoại") { model.perform { try await recorder.start() } }
+                    .disabled(recorder.started != nil)
+                if chat?.isGroup == true {
+                    IconButton(icon: "chart.bar", title: "Tạo bình chọn") { creatingPoll = true }
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            Divider()
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField("Nhắn tin tới \(peer.display_name)", text: $draft, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 14))
+                    .lineLimit(1...5)
+                    .focused($typingFocused)
+                    // Enter gửi, Shift+Enter xuống dòng.
+                    .onKeyPress(keys: [.return]) { press in
+                        guard !press.modifiers.contains(.shift) else { return .ignored }
+                        send()
+                        return .handled
+                    }
+                    .onChange(of: draft) {
+                        if !draft.isEmpty, chat?.pending == false { model.userIsTyping(to: peer.id) }
+                    }
+                    .padding(.vertical, 7)
+                if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button {
+                        model.perform { try await model.session?.send("👍", to: peer) }
+                    } label: { Text("👍").font(.system(size: 22)).frame(width: 36, height: 32) }
+                        .buttonStyle(.plain)
+                        .help("Gửi nhanh 👍")
+                } else {
+                    Button("GỬI", action: send)
+                        .buttonStyle(.plain)
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(Theme.accent)
+                        .frame(height: 32)
+                }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 6)
+        }
+        .background(Theme.panel)
+        .disabled(chat?.left == true)
     }
 
     @ViewBuilder private var safetySheet: some View {
@@ -513,10 +651,8 @@ struct ChatView: View {
     @ViewBuilder private var friendButtons: some View {
         if isBlocked {
             Button("Bỏ chặn") { act { try await $0.unblock(peer.id) } }
-        } else {
-            if model.friends.friends.contains(where: { $0.id == peer.id }) {
-                Button("Huỷ kết bạn") { act { try await $0.removeFriend(peer.id) } }
-            } else if model.friends.incoming.contains(where: { $0.id == peer.id }) {
+        } else if !model.friends.friends.contains(where: { $0.id == peer.id }) {
+            if model.friends.incoming.contains(where: { $0.id == peer.id }) {
                 Button("Chấp nhận kết bạn") { act { try await $0.addFriend(peer.id) } }
                 Button("Từ chối") { act { try await $0.removeFriend(peer.id) } }
             } else if model.friends.outgoing.contains(where: { $0.id == peer.id }) {
@@ -524,7 +660,6 @@ struct ChatView: View {
             } else {
                 Button("Kết bạn") { act { try await $0.addFriend(peer.id) } }
             }
-            Button("Chặn") { act { try await $0.block(peer.id) } }
         }
     }
 
@@ -547,7 +682,7 @@ struct ChatView: View {
                 if line.kind == .notice {
                     Text(line.text).font(.caption).foregroundStyle(.secondary)
                 } else {
-                    content(line)
+                    content(line, last: last)
                         .contextMenu { actions(line) }
                     if let reactions = line.reactions {
                         Text(summary(reactions))
@@ -556,7 +691,8 @@ struct ChatView: View {
                             .background(.quaternary, in: Capsule())
                     }
                 }
-                if last, let date = line.date, line.kind != .notice {
+                // Tin chữ đã có giờ trong bong bóng.
+                if last, let date = line.date, line.kind != .notice, line.file != nil || line.poll != nil {
                     Text(Timeline.time(date))
                         .font(.caption2).foregroundStyle(.secondary)
                 }
@@ -577,7 +713,7 @@ struct ChatView: View {
         }
     }
 
-    @ViewBuilder private func content(_ line: ChatLine) -> some View {
+    @ViewBuilder private func content(_ line: ChatLine, last: Bool) -> some View {
         if let poll = line.poll {
             pollView(line, poll)
         } else if let file = line.file, let seconds = file.voiceSeconds {
@@ -588,12 +724,19 @@ struct ChatView: View {
             VStack(alignment: .leading, spacing: 4) {
                 if let quote = line.reply { quoteView(quote) }
                 Text(highlighted(line.text))
+                    .font(.system(size: 14))
                     .italic(line.recalled == true)
                     .foregroundStyle(line.recalled == true ? .secondary : .primary)
+                    .textSelection(.enabled)
+                if last, let date = line.date {
+                    Text(Timeline.time(date)).font(.caption2).foregroundStyle(.secondary)
+                }
             }
-            .padding(.horizontal, 10).padding(.vertical, 6)
-            .background(line.kind == .mine ? Color.blue.opacity(0.22) : Color.gray.opacity(0.2))
-            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(line.kind == .mine ? Theme.mine : Theme.theirs)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .shadow(color: .black.opacity(0.07), radius: 1, y: 1)
+            .frame(maxWidth: 480, alignment: line.kind == .mine ? .trailing : .leading)
         }
     }
 
@@ -625,7 +768,7 @@ struct ChatView: View {
         }
         .padding(10)
         .frame(width: 280)
-        .background(Color.gray.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
+        .background(Theme.theirs, in: RoundedRectangle(cornerRadius: 10))
     }
 
     /// Tô đậm các đoạn `@Tên` trong nhóm.
@@ -964,7 +1107,14 @@ struct Avatar: View {
     }
 
     @ViewBuilder private var picture: some View {
-        if let image = model?.avatars[user.id] {
+        if model?.chats.contains(where: { $0.id == user.id && $0.isGroup }) == true {
+            Image(systemName: "person.2.fill")
+                .font(.system(size: size * 0.4))
+                .foregroundStyle(Theme.accent)
+                .frame(width: size, height: size)
+                .background(Theme.selected, in: Circle())
+                .overlay(Circle().stroke(Theme.accent.opacity(0.25)))
+        } else if let image = model?.avatars[user.id] {
             Image(nsImage: image).resizable().scaledToFill()
                 .frame(width: size, height: size)
                 .clipShape(Circle())
@@ -1038,7 +1188,7 @@ struct VoiceBubble: View {
                 Text(String(format: "%d:%02d", seconds / 60, seconds % 60)).monospacedDigit()
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(Color.blue.opacity(0.18), in: RoundedRectangle(cornerRadius: 12))
+            .background(Theme.mine, in: RoundedRectangle(cornerRadius: 10))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Tin nhắn thoại \(seconds) giây")
@@ -1068,7 +1218,7 @@ struct FileBubble: View {
             }
         }
         .padding(10)
-        .background(Color.gray.opacity(0.2), in: RoundedRectangle(cornerRadius: 12))
+        .background(Theme.theirs, in: RoundedRectangle(cornerRadius: 10))
         .task(id: file.id) {
             guard file.isImage, let data = try? await model.session?.fileData(file) else { return }
             image = NSImage(data: data)

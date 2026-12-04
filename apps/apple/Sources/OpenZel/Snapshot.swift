@@ -1,0 +1,99 @@
+#if DEBUG
+import AppKit
+import CryptoKit
+import OpenZelKit
+
+/// Chụp cửa sổ app với dữ liệu mẫu để xem giao diện, không cần quyền ghi màn hình.
+/// Chỉ chạy khi đặt `OPENZEL_SNAPSHOT=<thư mục>`; nên dùng kèm server thử và `OPENZEL_DATA_DIR` tạm.
+@MainActor
+enum Snapshot {
+    private struct Keys: KeyProvider {
+        let value = SymmetricKey(size: .bits256)
+        func key(for userId: String) throws -> SymmetricKey { value }
+    }
+
+    static func runIfAsked(_ model: AppModel) async {
+        let environment = ProcessInfo.processInfo.environment
+        guard let output = environment["OPENZEL_SNAPSHOT"], environment["OPENZEL_DATA_DIR"] != nil,
+              let address = environment["OPENZEL_URL"], let server = URL(string: address)
+        else { return }
+        do {
+            try await run(model, server: server, output: URL(fileURLWithPath: output))
+        } catch {
+            print("snapshot: \(error)")
+        }
+        exit(0)
+    }
+
+    private static func run(_ model: AppModel, server: URL, output: URL) async throws {
+        try await save("dang-nhap", output)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("snapshot-\(UUID())")
+        let password = "mat-khau-thu"
+        func phone() -> String { "+1" + String(format: "%010d", Int.random(in: 0..<10_000_000_000)) }
+        func friend(_ name: String) async throws -> (String, Session) {
+            let number = phone()
+            try await Session.register(server: server, phone: number, password: password, name: name)
+            let session = try await Session.login(
+                server: server, phone: number, password: password,
+                directory: root.appendingPathComponent(number), keys: Keys())
+            try await session.connect()
+            return (number, session)
+        }
+        let (_, lan) = try await friend("Trần Thị Lan")
+        let (_, minh) = try await friend("Lê Quang Minh")
+        let mine = phone()
+        try await Session.register(server: server, phone: mine, password: password, name: "Nguyễn Văn An")
+        model.login(phone: mine, password: password, name: nil)
+        while model.session == nil { try await Task.sleep(for: .milliseconds(100)) }
+        guard let me = model.session else { return }
+        for other in [lan, minh] {
+            try await me.addFriend(other.me.id)
+            try await other.addFriend(me.me.id)
+        }
+        let lanUser = User(id: lan.me.id, display_name: lan.me.display_name)
+        let minhUser = User(id: minh.me.id, display_name: minh.me.display_name)
+        func pause() async throws { try await Task.sleep(for: .milliseconds(400)) }
+        try await me.send("Chiều nay rảnh không, đi cà phê nhé?", to: minhUser)
+        try await pause()
+        try await minh.sync()
+        try await minh.send("Ok, 5 giờ nha", to: me.me)
+        try await pause()
+        try await me.send("Chào Lan, gửi giúp mình tài liệu hôm qua với", to: lanUser)
+        try await pause()
+        try await lan.sync()
+        try await lan.send("Được rồi, đợi mình một chút nhé. Mình đang tổng hợp lại cho đầy đủ rồi gửi luôn một thể 😊", to: me.me)
+        try await lan.send("Xong rồi đó", to: me.me)
+        try await pause()
+        let group = try await me.createGroup(name: "Nhóm cuối tuần", members: [lan.me.id, minh.me.id])
+        try await pause()
+        try await me.createPoll("Cuối tuần đi đâu?", options: ["Đà Lạt", "Vũng Tàu", "Ở nhà ngủ"], in: group)
+        try await me.sync()
+        try await model.refresh()
+        try await pause()
+        model.selected = lanUser
+        try await save("chat", output)
+        UserDefaults.standard.set(true, forKey: "showInfo")
+        // Dựng lại khung chat để cột mới được vẽ từ đầu.
+        model.selected = nil
+        try await Task.sleep(for: .milliseconds(300))
+        model.selected = lanUser
+        try await save("thong-tin", output)
+        UserDefaults.standard.removeObject(forKey: "showInfo")
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        try await save("toi", output)
+        NSApp.appearance = nil
+        model.selected = group
+        try await save("nhom", output)
+    }
+
+    private static func save(_ name: String, _ output: URL) async throws {
+        try await Task.sleep(for: .seconds(2))
+        guard let view = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil })?.contentView,
+              let image = view.bitmapImageRepForCachingDisplay(in: view.bounds)
+        else { return print("snapshot: không có cửa sổ") }
+        view.cacheDisplay(in: view.bounds, to: image)
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        try image.representation(using: .png, properties: [:])?.write(to: output.appendingPathComponent("\(name).png"))
+    }
+}
+#endif
