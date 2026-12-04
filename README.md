@@ -34,6 +34,17 @@ Server ở địa chỉ khác `http://127.0.0.1:8080` thì đặt biến `OPENZE
 
 File gửi qua chat được lưu (đã mã hoá) trong `data/files`; đổi bằng `OPENZEL_FILES_DIR`. Sao lưu server phải gồm cả thư mục này.
 
+## Sao lưu và khôi phục server
+```sh
+scripts/backup.sh                          # database + file vào backups/<giờ UTC>/
+scripts/restore.sh backups/<tên>           # tắt server trước; chỉ ghi vào chỗ đang trống
+```
+Khôi phục thử mà không đụng dữ liệu đang chạy:
+```sh
+OPENZEL_DB=openzel_thu OPENZEL_FILES_DIR=/tmp/openzel-thu scripts/restore.sh backups/<tên>
+```
+`OPENZEL_BACKUP_DIR` đổi nơi lưu. Bản sao lưu **không được mã hoá** và chứa dữ liệu người dùng: chép ra máy khác và giữ kín. Chưa có lịch tự chạy và chưa tự xoá bản cũ.
+
 Server chưa có TLS và chưa xác minh số điện thoại: chỉ dùng trên máy phát triển với dữ liệu thử.
 
 Cấu trúc thư mục app: `apps/apple/README.md`. Thiết kế ở `docs/`.
