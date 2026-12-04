@@ -10,6 +10,7 @@ mod hub;
 mod limit;
 mod mls;
 mod phone;
+mod posts;
 mod profile;
 mod routes;
 mod social;

@@ -7,7 +7,7 @@ use axum::{
 };
 use sqlx::PgPool;
 
-use crate::{auth, chat, devices, files, groups, profile, social, App};
+use crate::{auth, chat, devices, files, groups, posts, profile, social, App};
 
 pub fn router(db: PgPool) -> Router {
     let app = App::new(db);
@@ -34,7 +34,13 @@ pub fn router(db: PgPool) -> Router {
         .route("/v1/users/{user_id}/cover", get(profile::cover))
         .route("/v1/privacy", put(profile::privacy))
         .route("/v1/password", put(auth::change_password))
+        .route("/v1/posts/{id}", axum::routing::delete(posts::remove))
+        .route("/v1/posts/{id}/images/{position}", get(posts::image))
+        .route("/v1/posts/{id}/like", put(posts::like).delete(posts::unlike))
+        .route("/v1/posts/{id}/comments", get(posts::comments).post(posts::comment))
+        .route("/v1/posts/{id}/comments/{comment}", axum::routing::delete(posts::remove_comment))
         .layer(DefaultBodyLimit::max(8 * 1024))
+        .route("/v1/posts", get(posts::list).post(posts::create).layer(DefaultBodyLimit::max(posts::MAX_BODY)))
         .route(
             "/v1/profile/avatar",
             put(profile::set_avatar)

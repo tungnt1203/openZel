@@ -99,6 +99,11 @@ enum Snapshot {
         try await me.send("Xem địa điểm ở https://example.com/da-lat nhé", to: group)
         model.selected = group
         try await save("nhom", output)
+        try await lan.createPost("Sáng nay trời đẹp quá!", images: [sample(.systemTeal), sample(.systemOrange)])
+        try await minh.createPost("Đang ở quán quen ☕️", images: [], moment: true)
+        model.tab = .diary
+        try await save("nhat-ky", output)
+        model.tab = .messages
     }
 
     private static func sample(_ color: NSColor) -> Data {

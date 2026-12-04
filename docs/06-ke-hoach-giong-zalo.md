@@ -8,7 +8,7 @@ Lập ngày 2026-12-04. Làm lần lượt, mỗi đợt một PR.
 | 2 | Tiện ích: sửa tin, nhắc hẹn, tìm trong hội thoại, nhãn phân loại, bản nháp, Cloud của tôi | ít | xong trừ Cloud của tôi |
 | 3 | Biểu đạt: sticker, gửi nhiều ảnh thành lưới, xem ảnh lớn, xem trước link | ít | xong trừ xem trước link (cần chốt) |
 | 4 | Nhóm: phó nhóm, link và mã QR vào nhóm, duyệt thành viên, quyền gửi tin | nhiều | xong |
-| 5 | Nhật ký và khoảnh khắc 24 giờ (cần chốt có mã hoá đầu cuối không) | nhiều | chưa |
+| 5 | Nhật ký và khoảnh khắc 24 giờ (không mã hoá đầu cuối) | nhiều | xong |
 | 6 | Gọi thoại và video (WebRTC, cần máy chủ TURN) | nhiều | chưa |
 
 Ngoài phạm vi: thanh toán, mini app, tài khoản doanh nghiệp.
