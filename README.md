@@ -1,5 +1,15 @@
 # openZel
 
+## Cấu trúc
+```
+apps/apple/                app macOS và khung iOS (xem apps/apple/README.md)
+crates/openzel-protocol/   kiểu dữ liệu của API, theo mảng
+crates/openzel-core/       mã hoá MLS, dùng chung với Swift qua UniFFI
+crates/openzel-server/     src/: auth, chat/, groups/, social, profile, devices, files; routes, state, error
+  migrations/              thay đổi database, không sửa file đã áp dụng
+docs/                      thiết kế và kế hoạch
+```
+
 ## Chạy khi phát triển
 ```sh
 docker compose up -d --wait

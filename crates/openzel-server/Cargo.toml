@@ -1,25 +1,25 @@
 [package]
 name = "openzel-server"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
 
 [dependencies]
-openzel-protocol = { path = "../openzel-protocol" }
+openzel-protocol = { workspace = true }
 argon2 = { version = "0.5", features = ["std"] }
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 getrandom = "0.3"
-openmls = "=0.10.0-rc.1"
-openmls_rust_crypto = "=0.7.0-rc.1"
-serde = { version = "1", features = ["derive"] }
+openmls = { workspace = true }
+openmls_rust_crypto = { workspace = true }
+serde = { workspace = true }
 serde_json = "1"
-sha2 = "0.10"
+sha2 = { workspace = true }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate", "uuid"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time", "fs"] }
-uuid = { version = "1", features = ["v4", "serde"] }
+uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
 futures-util = { version = "0.3", features = ["sink"] }
-openzel-core = { path = "../openzel-core" }
+openzel-core = { workspace = true }
 tokio-tungstenite = "0.29"
 tower = { version = "0.5", features = ["util"] }

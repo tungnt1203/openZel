@@ -1,18 +1,18 @@
 [package]
 name = "openzel-core"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
 
 [lib]
 crate-type = ["lib", "staticlib", "cdylib"]
 
 [dependencies]
-openmls = "=0.10.0-rc.1"
-openmls_rust_crypto = "=0.7.0-rc.1"
-openmls_basic_credential = "=0.7.0-rc.1"
+openmls = { workspace = true }
+openmls_rust_crypto = { workspace = true }
+openmls_basic_credential = { workspace = true }
 uniffi = { version = "0.29", features = ["cli"] }
 thiserror = "2"
-sha2 = "0.10"
+sha2 = { workspace = true }
 
 [[bin]]
 name = "uniffi-bindgen"

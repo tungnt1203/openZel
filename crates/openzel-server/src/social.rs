@@ -1,15 +1,16 @@
 //! Kết bạn và chặn.
 
 use axum::{
-    extract::{Path, State},
+    extract::{Query, Path, State},
     http::StatusCode,
     Json,
 };
 use openzel_protocol::{FriendList, FriendResponse, FriendStatus, User};
 use sqlx::{PgConnection, Postgres, Transaction};
+use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::{invalid, ApiError, App, Session, TOO_MANY};
+use crate::{invalid, phone, ApiError, App, Session, TOO_MANY};
 
 /// Mở transaction và khoá cặp người dùng, để mời và chặn cùng lúc không chen nhau.
 /// Trả về cặp đã xếp theo thứ tự (low, high).
@@ -198,4 +199,28 @@ pub(crate) async fn list_blocks(
     .fetch_all(&app.db)
     .await?;
     Ok(Json(rows.into_iter().map(|(id, display_name)| User { id, display_name }).collect()))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct FindUser {
+    phone: String,
+}
+
+/// Tìm người theo đúng số điện thoại.
+pub(crate) async fn find_user(
+    State(app): State<App>,
+    session: Session,
+    Query(query): Query<FindUser>,
+) -> Result<Json<User>, ApiError> {
+    if !app.searches.take(&session.user_id.to_string()) {
+        return Err(TOO_MANY);
+    }
+    let phone = phone::normalize(&query.phone).ok_or(invalid("invalid_phone"))?;
+    let found: Option<(Uuid, String)> =
+        sqlx::query_as("SELECT id, display_name FROM users WHERE phone = $1")
+            .bind(phone)
+            .fetch_optional(&app.db)
+            .await?;
+    let (id, display_name) = found.ok_or(ApiError(StatusCode::NOT_FOUND, "not_found"))?;
+    Ok(Json(User { id, display_name }))
 }
