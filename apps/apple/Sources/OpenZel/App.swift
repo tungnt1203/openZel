@@ -20,7 +20,13 @@ struct OpenZelApp: App {
                     MainView(model: model).environment(model)
                 }
             }
-            .frame(minWidth: 640, minHeight: 420)
+            .frame(minWidth: 860, minHeight: 560)
+            .tint(Theme.accent)
+            #if DEBUG
+            .task { await Snapshot.runIfAsked(model) }
+            #endif
         }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1100, height: 720)
     }
 }
