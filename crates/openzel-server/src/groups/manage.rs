@@ -16,8 +16,8 @@ use super::{
 };
 use crate::{devices::NO_DEVICE, invalid, ApiError, App, Session, TOO_MANY};
 
-/// id, tên, `last_seq`, `admins_only`, `approval`, `link_code`, người gọi có quyền quản lý.
-type GroupRow = (Uuid, String, i64, bool, bool, Option<Uuid>, bool);
+/// id, tên, `last_seq`, `admins_only`, `approval`, `link_code`, người gọi có quyền quản lý, phiên bản ảnh.
+type GroupRow = (Uuid, String, i64, bool, bool, Option<Uuid>, bool, Option<Uuid>);
 
 pub(crate) async fn create(
     State(app): State<App>,
@@ -69,7 +69,7 @@ pub(crate) async fn create(
 
 pub(crate) async fn list(State(app): State<App>, session: Session) -> Result<Json<Vec<Group>>, ApiError> {
     let groups: Vec<GroupRow> = sqlx::query_as(
-        "SELECT c.id, c.name, c.last_seq, c.admins_only, c.approval, c.link_code, m.admin OR m.deputy
+        "SELECT c.id, c.name, c.last_seq, c.admins_only, c.approval, c.link_code, m.admin OR m.deputy, c.avatar_version
          FROM conversations c
          JOIN group_members m ON m.conversation_id = c.id
          WHERE m.user_id = $1 ORDER BY c.id",
@@ -78,7 +78,7 @@ pub(crate) async fn list(State(app): State<App>, session: Session) -> Result<Jso
     .fetch_all(&app.db)
     .await?;
     let mut result = Vec::with_capacity(groups.len());
-    for (id, name, last_seq, admins_only, approval, link_code, manages) in groups {
+    for (id, name, last_seq, admins_only, approval, link_code, manages, avatar) in groups {
         let requests: Vec<(Uuid, String)> = sqlx::query_as(
             "SELECT u.id, u.display_name FROM join_requests r JOIN users u ON u.id = r.user_id
              WHERE r.conversation_id = $1 AND $2 ORDER BY r.created_at, u.id",
@@ -115,6 +115,7 @@ pub(crate) async fn list(State(app): State<App>, session: Session) -> Result<Jso
             approval,
             link_code: link_code.filter(|_| manages),
             requests: requests.into_iter().map(|(id, display_name)| JoinRequest { id, display_name }).collect(),
+            avatar,
         });
     }
     Ok(Json(result))

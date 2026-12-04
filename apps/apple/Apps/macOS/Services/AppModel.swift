@@ -228,6 +228,7 @@ final class AppModel {
     /// Hồ sơ của mọi người đang hiện, và tải ảnh nào vừa đổi.
     func loadProfiles() async throws {
         guard let session else { return }
+        try await loadGroupAvatars()
         var ids = Set([session.me.id])
         for chat in chats {
             if let members = chat.members { ids.formUnion(members.map(\.id)) } else { ids.insert(chat.id) }
@@ -249,6 +250,20 @@ final class AppModel {
         }
     }
 
+    /// Ảnh nhóm nào vừa đổi thì tải lại.
+    private func loadGroupAvatars() async throws {
+        guard let session else { return }
+        for chat in chats where chat.isGroup && chat.left != true && avatarVersions[chat.id] != chat.avatar {
+            if chat.avatar == nil {
+                avatars[chat.id] = nil
+                avatarVersions[chat.id] = nil
+            } else if let data = try? await session.groupAvatar(chat.id), self.session === session {
+                avatars[chat.id] = NSImage(data: data)
+                avatarVersions[chat.id] = chat.avatar
+            }
+        }
+    }
+
     func loadCover(_ userId: String) async throws {
         guard let session else { return }
         let data = profiles[userId]?.cover == nil ? nil : try await session.cover(userId)
@@ -258,8 +273,9 @@ final class AppModel {
 
     func setAvatar(_ url: URL?) { setPicture(url, cover: false) }
     func setCover(_ url: URL?) { setPicture(url, cover: true) }
+    func setGroupAvatar(_ url: URL?, groupId: String) { setPicture(url, cover: false, groupId: groupId) }
 
-    private func setPicture(_ url: URL?, cover: Bool) {
+    private func setPicture(_ url: URL?, cover: Bool, groupId: String? = nil) {
         perform { [self] in
             var data: Data?
             if let url {
@@ -269,7 +285,14 @@ final class AppModel {
                 else { throw APIError("file_too_large") }
                 data = try Data(contentsOf: url)
             }
-            if cover { try await session?.setCover(data) } else { try await session?.setAvatar(data) }
+            if let groupId {
+                try await session?.setGroupAvatar(data, groupId: groupId)
+                try await refresh()
+            } else if cover {
+                try await session?.setCover(data)
+            } else {
+                try await session?.setAvatar(data)
+            }
             try await loadProfiles()
             if cover, let me = session?.me.id { try await loadCover(me) }
         }

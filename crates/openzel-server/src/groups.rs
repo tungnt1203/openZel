@@ -8,10 +8,12 @@ use uuid::Uuid;
 
 use crate::{invalid, ApiError, App, Session};
 
+mod avatar;
 mod links;
 mod manage;
 mod messages;
 
+pub(crate) use avatar::{avatar, remove_avatar, set_avatar};
 pub(crate) use links::{approve, join, reject};
 pub(crate) use manage::{add, create, list, remove, rename, set_role, settings};
 pub(crate) use messages::store;

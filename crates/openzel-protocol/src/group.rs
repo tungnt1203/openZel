@@ -46,6 +46,8 @@ pub struct Group {
     /// Chỉ trưởng và phó nhóm thấy mã link và danh sách chờ duyệt.
     pub link_code: Option<Uuid>,
     pub requests: Vec<JoinRequest>,
+    /// Đổi mỗi khi ảnh nhóm đổi; `None` là chưa đặt ảnh.
+    pub avatar: Option<Uuid>,
 }
 
 #[derive(Serialize, Deserialize)]
