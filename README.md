@@ -9,7 +9,7 @@ cargo test
 ## App macOS
 Cần server đang chạy.
 ```sh
-apps/apple/build.sh                      # build lõi Rust, sinh binding, build app
+apps/apple/Scripts/build.sh              # build lõi Rust, sinh binding, build app
 open apps/apple/.build/OpenZel.app       # mở app; có banner thông báo và tin nhắn thoại
 apps/apple/.build/debug/OpenZel          # chạy không đóng gói (mở hai lần để thử hai tài khoản)
 apps/apple/.build/debug/openzel-e2e      # kiểm thử đầu cuối bằng hai client
@@ -26,4 +26,4 @@ File gửi qua chat được lưu (đã mã hoá) trong `data/files`; đổi b�
 
 Server chưa có TLS và chưa xác minh số điện thoại: chỉ dùng trên máy phát triển với dữ liệu thử.
 
-Thiết kế ở `docs/`.
+Cấu trúc thư mục app: `apps/apple/README.md`. Thiết kế ở `docs/`.

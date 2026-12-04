@@ -1,0 +1,48 @@
+# Dự án Xcode, sinh bằng XcodeGen: `xcodegen generate`. CHƯA được kiểm chứng (cần Xcode).
+# Bản macOS hằng ngày vẫn build bằng Scripts/build.sh, không cần file này.
+name: OpenZel
+options:
+  deploymentTarget:
+    macOS: "14.0"
+    iOS: "17.0"
+packages:
+  OpenZel:
+    path: .
+targets:
+  OpenZel-macOS:
+    type: application
+    platform: macOS
+    sources:
+      - path: Apps/macOS
+        excludes: [Support]
+    dependencies:
+      - package: OpenZel
+        product: OpenZelKit
+    settings:
+      base:
+        PRODUCT_NAME: OpenZel
+        PRODUCT_BUNDLE_IDENTIFIER: dev.openzel.mac
+        INFOPLIST_FILE: Apps/macOS/Support/Info.plist
+    preBuildScripts:
+      - name: Lõi Rust
+        script: Scripts/build-core.sh macos
+        basedOnDependencyAnalysis: false
+  OpenZel-iOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: Apps/iOS
+        excludes: [Support]
+    dependencies:
+      - package: OpenZel
+        product: OpenZelKit
+    settings:
+      base:
+        PRODUCT_NAME: OpenZel
+        PRODUCT_BUNDLE_IDENTIFIER: dev.openzel.ios
+        INFOPLIST_FILE: Apps/iOS/Support/Info.plist
+    preBuildScripts:
+      - name: Lõi Rust
+        script: |
+          if [ "$PLATFORM_NAME" = iphonesimulator ]; then Scripts/build-core.sh ios-sim; else Scripts/build-core.sh ios; fi
+        basedOnDependencyAnalysis: false

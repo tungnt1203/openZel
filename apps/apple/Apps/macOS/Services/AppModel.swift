@@ -43,9 +43,9 @@ final class AppModel {
             return URL(fileURLWithPath: path)
         }
         #if DEBUG
-        // Thư mục `upload/` ở gốc dự án (file này nằm ở apps/apple/Sources/OpenZel).
+        // Thư mục `upload/` ở gốc dự án (file này nằm ở apps/apple/Apps/macOS/Services).
         var root = URL(fileURLWithPath: #filePath)
-        for _ in 0..<5 { root.deleteLastPathComponent() }
+        for _ in 0..<6 { root.deleteLastPathComponent() }
         return root.appendingPathComponent("upload")
         #else
         return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
