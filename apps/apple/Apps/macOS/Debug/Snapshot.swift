@@ -110,6 +110,8 @@ enum Snapshot {
         try await minh.createPost("Đang ở quán quen ☕️", images: [], moment: true)
         model.tab = .diary
         try await save("nhat-ky", output)
+        try await render(
+            "dang-bai", NewPostSheet(model: model, moment: false) {}.environment(model), output)
         if let me = model.session?.me {
             try await model.session?.createPost("Cuối tuần đi cà phê không?", images: [], moment: false)
             if let post = try await minh.posts(author: me.id).first {

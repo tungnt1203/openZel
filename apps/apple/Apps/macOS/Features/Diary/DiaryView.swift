@@ -11,6 +11,8 @@ struct DiaryView: View {
     @State private var composing: Composing?
     @State private var viewing: Post?
     @State private var showingActivity = false
+    /// Chưa tải xong lần đầu thì chưa nói là không có bài.
+    @State private var loaded = false
 
     private var author: User? { model.diaryAuthor }
 
@@ -42,7 +44,7 @@ struct DiaryView: View {
                     ForEach(posts) { post in
                         PostCard(model: model, post: post) { reload() }
                     }
-                    if posts.isEmpty { Text("Chưa có bài nào").foregroundStyle(.secondary).padding(30) }
+                    if posts.isEmpty { empty }
                     if more { Button("Xem bài cũ hơn") { older() } }
                 }
                 .frame(maxWidth: 560)
@@ -55,10 +57,27 @@ struct DiaryView: View {
         .task(id: author?.id) {
             posts = []
             more = false
+            loaded = false
             reload()
         }
         .sheet(item: $composing) { NewPostSheet(model: model, moment: $0.moment) { reload() } }
         .sheet(item: $viewing) { PostSheet(model: model, post: $0) { reload() } }
+    }
+
+    @ViewBuilder private var empty: some View {
+        if !loaded && model.error == nil {
+            ProgressView().padding(30)
+        } else {
+            VStack(spacing: 8) {
+                Image(systemName: "photo.on.rectangle.angled").font(.largeTitle)
+                Text("Chưa có bài nào")
+                if author == nil || author?.id == model.session?.me.id {
+                    Button("Đăng bài đầu tiên") { composing = Composing(moment: false) }
+                }
+            }
+            .foregroundStyle(.secondary)
+            .padding(30)
+        }
     }
 
     private var momentStrip: some View {
@@ -117,6 +136,7 @@ struct DiaryView: View {
             moments = stories
             posts = page
             more = page.count == 20
+            loaded = true
         }
     }
 
@@ -167,25 +187,6 @@ struct ActivityList: View {
     }
 }
 
-/// Ảnh của một bài, tải khi hiện ra.
-struct PostImage: View {
-    let model: AppModel
-    let postId: String
-    let index: Int
-    @State private var image: NSImage?
-
-    var body: some View {
-        Group {
-            if let image { Image(nsImage: image).resizable().scaledToFit() } else { Theme.field.frame(height: 160) }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .task(id: "\(postId)/\(index)") {
-            guard let data = try? await model.session?.postImage(postId, index) else { return }
-            image = NSImage(data: data)
-        }
-    }
-}
-
 struct PostCard: View {
     let model: AppModel
     let changed: () -> Void
@@ -230,11 +231,7 @@ struct PostCard: View {
                 }
             }
             if !post.text.isEmpty { Text(post.text).textSelection(.enabled) }
-            if post.image_count > 0 {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: min(post.image_count, 2))) {
-                    ForEach(0..<post.image_count, id: \.self) { PostImage(model: model, postId: post.id, index: $0) }
-                }
-            }
+            if post.image_count > 0 { PostPhotos(model: model, post: post) }
             HStack(spacing: 18) {
                 Button { toggleLike() } label: {
                     Label("\(post.likes)", systemImage: post.liked ? "heart.fill" : "heart")
@@ -299,63 +296,6 @@ struct PostCard: View {
         model.perform {
             try await model.session?.deleteComment(comment.id, postId: post.id)
             loadComments()
-        }
-    }
-}
-
-struct NewPostSheet: View {
-    let model: AppModel
-    let moment: Bool
-    let posted: () -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var text = ""
-    @State private var files: [URL] = []
-    @State private var picking = false
-    @State private var sending = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(moment ? "Khoảnh khắc 24 giờ" : "Đăng bài").font(.headline)
-            Text("Bạn bè đều thấy. Không mã hoá đầu cuối.").font(.caption).foregroundStyle(.secondary)
-            TextField(moment ? "Vài chữ…" : "Bạn đang nghĩ gì?", text: $text, axis: .vertical)
-                .lineLimit(3...8)
-            HStack {
-                Button(moment ? "Chọn ảnh…" : "Chọn ảnh (tối đa 4)…") { picking = true }
-                if !files.isEmpty {
-                    Text(files.map(\.lastPathComponent).joined(separator: ", ")).font(.caption).lineLimit(1)
-                    Button("Bỏ ảnh") { files = [] }
-                }
-            }
-            if let error = model.error { Text(error).font(.caption).foregroundStyle(.red) }
-            HStack {
-                Spacer()
-                Button("Huỷ") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Đăng", action: send)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(sending || (text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty))
-            }
-        }
-        .padding(20)
-        .frame(width: 420)
-        .fileImporter(isPresented: $picking, allowedContentTypes: [.image], allowsMultipleSelection: !moment) { result in
-            if case .success(let urls) = result { files = Array(urls.prefix(moment ? 1 : 4)) }
-        }
-    }
-
-    private func send() {
-        sending = true
-        model.perform {
-            defer { sending = false }
-            let images = try files.map { url in
-                let access = url.startAccessingSecurityScopedResource()
-                defer { if access { url.stopAccessingSecurityScopedResource() } }
-                guard try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0 <= maxFileSize
-                else { throw APIError("file_too_large") }
-                return try Data(contentsOf: url)
-            }
-            try await model.session?.createPost(text, images: images, moment: moment)
-            posted()
-            dismiss()
         }
     }
 }
