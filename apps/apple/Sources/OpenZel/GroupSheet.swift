@@ -136,3 +136,44 @@ struct GroupSheet: View {
         }
     }
 }
+
+struct NewGroupSheet: View {
+    @Bindable var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var chosen: Set<String> = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Tạo nhóm").font(.headline)
+            TextField("Tên nhóm", text: $name)
+            if model.friends.friends.isEmpty {
+                Text("Cần có bạn bè để tạo nhóm").foregroundStyle(.secondary)
+            }
+            List(model.friends.friends) { user in
+                Toggle(isOn: Binding(
+                    get: { chosen.contains(user.id) },
+                    set: { if $0 { chosen.insert(user.id) } else { chosen.remove(user.id) } })) {
+                    HStack {
+                        Avatar(user: user, size: 24)
+                        Text(user.display_name)
+                    }
+                }
+            }
+            .frame(height: 240)
+            HStack {
+                Spacer()
+                Button("Huỷ") { dismiss() }
+                Button("Tạo") {
+                    let (name, members) = (name, Array(chosen))
+                    model.perform { model.selected = try await model.session?.createGroup(name: name, members: members) }
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || chosen.isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 360)
+    }
+}

@@ -105,6 +105,16 @@ final class AppModel {
         ][code] ?? "Lỗi: \(code)"
     }
 
+    /// Đổi quan hệ bạn bè hay hội thoại, rồi tải lại cho khớp server.
+    func update(_ work: @escaping (Session) async throws -> Void) {
+        perform { [self] in
+            guard let session else { return }
+            try await work(session)
+            try await session.sync()
+            try await refresh()
+        }
+    }
+
     func login(phone: String, password: String, name: String?, replaceOldest: Bool = false) {
         busy = true
         atDeviceLimit = false
